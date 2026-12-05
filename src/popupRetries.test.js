@@ -363,3 +363,16 @@ for (const [made, clipperCredentials] of [['by this build', sealing.clipperCrede
     assert.deepEqual(popup.chrome.storage.local.data.clipperCredentials, clipperCredentials)
   })
 }
+
+test('Retry for a clip that expired mid-send says so when the popup has no notice to show for it', async () => {
+  const retries = await withRetries(60_000, 'capture_a')
+  // The expiry count was already said (by another popup), so this one shows no notice.
+  const popup = await loadExtension({ local: { ...paired, ...retries }, sync, onMessage: async (message) => {
+    if (message.type === 'AURORA_RETRY_CAPTURE') return { ok: false, error: 'This clip waited more than 7 days, so it was removed from this browser and not sent.', code: 'CLIPPER_RETRY_EXPIRED' }
+    if (message.type === 'AURORA_EXPIRE_RETRIES') return { ok: true, dropped: 0, through: 1 }
+    return undefined
+  } })
+  await popup.element('retryCapture').click()
+  assert.equal(popup.visible('retryNotice'), false)
+  assert.equal(popup.statusText(), 'This clip waited more than 7 days, so it was removed from this browser and not sent.')
+})

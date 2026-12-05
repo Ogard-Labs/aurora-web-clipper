@@ -157,7 +157,7 @@ test('a retry the expiry dropped while it was being sealed again is not saved ag
   time.at = start + RETRY_MAX_AGE_MS
   assert.equal(await state.dropExpiredCaptures(), 1)
   const resealing = state.savePreparedCapture({ context: prepared.context, envelope, receipt: null, plaintext: payloadFor('capture_mid_send'), resealing: true, pairing })
-  await assert.rejects(resealing, (error) => error instanceof ClipperRetryGoneError && error.message === 'This clip is no longer waiting to be sent.')
+  await assert.rejects(resealing, (error) => error instanceof ClipperRetryGoneError && error.code === 'CLIPPER_RETRY_GONE' && error.message === 'This clip is no longer waiting to be sent.')
   assert.equal('clipperRetryCaptures' in storage.data, false)
   assert.equal('clipperRetryPayloadKey' in storage.data, false)
   assert.equal(await takeCount(state), 1)
@@ -194,7 +194,7 @@ test('right before a retry is sent, it must still wait and its pairing must stil
   await state.checkRetryCanBeSent('capture_a', pairing)
   await assert.rejects(state.checkRetryCanBeSent('capture_a', { ...pairing, clientId: 'clipper_client_2' }), ClipperDisconnectedError)
   await state.clearPreparedCapture('capture_a')
-  await assert.rejects(state.checkRetryCanBeSent('capture_a', pairing), ClipperRetryGoneError)
+  await assert.rejects(state.checkRetryCanBeSent('capture_a', pairing), (error) => error instanceof ClipperRetryGoneError && error.code === 'CLIPPER_RETRY_GONE')
   time.at = start + RETRY_MAX_AGE_MS
   await assert.rejects(state.checkRetryCanBeSent('capture_b', pairing), /waited more than 7 days/)
   assert.equal('clipperRetryCaptures' in storage.data, false, 'dropped then')

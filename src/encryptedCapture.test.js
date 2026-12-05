@@ -645,7 +645,7 @@ test('a retry another retry sent after it was read is not sent again (AUR-218)',
   await olderBuildRetry(storage, 3)
   const api = stubClipperApi({ submits: ['stored'], currentKey: x25519Only(3) })
   afterFirstRead(storage, 'clipperAuthorizations', () => createClipperState({ storage }).clearPreparedCapture(vector.context.captureId))
-  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), ClipperRetryGoneError)
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), (error) => error instanceof ClipperRetryGoneError && error.code === 'CLIPPER_RETRY_GONE')
   assert.deepEqual(api.captures, [])
 })
 
@@ -678,7 +678,7 @@ test('a retry gone by the time it is sealed again after a rotation is not saved 
     }
     return api.fetchImpl(url, init)
   }
-  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl }), ClipperRetryGoneError)
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl }), (error) => error instanceof ClipperRetryGoneError && error.code === 'CLIPPER_RETRY_GONE')
   assert.equal(api.captures.length, 1, 'sent once, not again after sealing it again')
   assert.deepEqual(storage.data.clipperRetryCaptures.map((item) => item.context.captureId), ['capturebehind01'])
 })
@@ -689,7 +689,7 @@ test('a retry gone by the time its upgrade to both keys is saved is not saved or
   await olderBuildRetry(storage, 3, 'capturebehind01')
   const api = stubClipperApi({ submits: ['stored'], currentKey: bothKeys(3) })
   afterFirstRead(storage, 'clipperRetryPayloadKey', () => createClipperState({ storage }).clearPreparedCapture(vector.context.captureId))
-  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), ClipperRetryGoneError)
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), (error) => error instanceof ClipperRetryGoneError && error.code === 'CLIPPER_RETRY_GONE')
   assert.deepEqual(api.captures, [])
   assert.deepEqual(storage.data.clipperRetryCaptures.map((item) => item.context.captureId), ['capturebehind01'])
 })

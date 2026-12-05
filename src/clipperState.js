@@ -37,7 +37,9 @@ export class ClipperDisconnectedError extends Error {
 
 // A retry being sealed again or sent is no longer waiting: it was sent, or the
 // expiry dropped it, or it passed the time limit while it was being sent. It is
-// neither saved again nor sent.
+// neither saved again nor sent. Only the last case is CLIPPER_RETRY_EXPIRED
+// (counted for the popup's notice, which then says it); the others are
+// CLIPPER_RETRY_GONE, which the popup always says.
 export class ClipperRetryGoneError extends Error {
   constructor(expired = false) {
     super(expired
