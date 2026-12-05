@@ -747,3 +747,45 @@ test('a refused refresh says which refresh token it was made with (AUR-219)', as
   const api = createClipperApi({ apiUrl, credentials: holding('aur_clip_r_direct'), fetchImpl })
   await assert.rejects(api.refreshClipperCredential(), (error) => error.status === 401 && error.credential === 'clipper' && error.refreshTokenUsed === 'aur_clip_r_direct')
 })
+
+test('after the 403 cleanup, a refresh still out for that pairing puts no tokens back (AUR-219)', async () => {
+  forgetClipperTokens()
+  let answer
+  const answered = new Promise((resolve) => { answer = resolve })
+  let asked
+  const refreshAsked = new Promise((resolve) => { asked = resolve })
+  // Another request of the same pairing is refreshing its token.
+  const slowRefresh = async (url) => {
+    if (!url.endsWith('/token/refresh')) return jsonResponse(401, {})
+    asked()
+    await answered
+    return jsonResponse(200, { accessToken: 'aur_clip_a_ended1', refreshToken: 'aur_clip_r_ended1' })
+  }
+  const out = createClipperApi({ apiUrl, credentials: holding('aur_clip_r_ended0'), fetchImpl: slowRefresh }).listClipperAuthorizations().catch(() => {})
+  await refreshAsked
+  const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_ended0'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/captures')) return jsonResponse(403, { error: 'Clipper authorization was revoked.' })
+    throw new Error(`Unexpected fetch call to ${url}`)
+  }
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_ended0'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.status === 403)
+  assert.equal('clipperCredentials' in storage.data, false)
+  answer()
+  await out
+  assert.equal(rememberedClipperTokenCount(), 0)
+})
+
+test('an ended pairing\'s refresh token is kept no longer than the replaced tokens are (AUR-219)', async () => {
+  forgetClipperTokens('aur_clip_r_endedprune')
+  const realNow = Date.now
+  Date.now = () => realNow() + 10 * 60 * 1000 + 1
+  try {
+    // Another pairing ends later; the first one's entry is past the limit and goes.
+    forgetClipperTokens('aur_clip_r_endedlater')
+    const server = tokenServer(apiUrl, 'aur_clip_r_endedprune')
+    await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_endedprune'), fetchImpl: server.fetchImpl }).listClipperAuthorizations()
+  } finally {
+    Date.now = realNow
+  }
+  assert.equal(rememberedClipperTokenCount(), 1)
+})

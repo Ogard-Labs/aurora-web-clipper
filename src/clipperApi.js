@@ -35,10 +35,10 @@ function madeWith(credential, error, used = null) {
 const clipperRefreshesInFlight = new Map()
 const rotatedClipperTokens = new Map()
 const ROTATED_TOKENS_MEMORY_MS = 10 * 60 * 1000
-// Counts the times the memory was forgotten. An API made before the pairing
-// ended holds that pairing's tokens, so its refreshes, out then or started
-// after, don't put tokens back.
-let forgotten = 0
+// The refresh tokens of pairings that ended, kept as long as the memory
+// above. A request that read the pairing before it ended still holds its
+// tokens; its refresh, out then or started after, puts nothing back.
+const endedRefreshTokens = new Map()
 
 // The replacing tokens are kept no longer than needed: an entry past the limit
 // goes the next time the memory is used, and all of it when the pairing ends.
@@ -55,9 +55,12 @@ function rotatedFor(key) {
   return null
 }
 
-export function forgetClipperTokens() {
-  forgotten += 1
+// `endedRefreshToken` is the refresh token stored for the pairing that ended.
+export function forgetClipperTokens(endedRefreshToken = null) {
   rotatedClipperTokens.clear()
+  const at = Date.now()
+  for (const [token, endedAt] of endedRefreshTokens) if (at - endedAt >= ROTATED_TOKENS_MEMORY_MS) endedRefreshTokens.delete(token)
+  if (typeof endedRefreshToken === 'string') endedRefreshTokens.set(endedRefreshToken, at)
 }
 
 // For tests: how many replaced tokens are remembered.
@@ -85,7 +88,6 @@ export async function requestClipperApiOriginPermission(apiUrl, permissionsApi =
 export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permissionsApi, onCredentials, onAuthorizationStale } = {}) {
   const normalizedApiUrl = normalizeClipperApiUrl(apiUrl)
   let currentCredentials = credentials
-  const madeAfter = forgotten
 
   async function request(path, init = {}, token) {
     const headers = new Headers(init.headers)
@@ -99,7 +101,8 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
 
   async function refreshClipperCredential() {
     if (!currentCredentials?.refreshToken) throw new ClipperApiError('Clipper authorization is unavailable.', 401, {}, 'clipper')
-    const key = `${normalizedApiUrl} ${currentCredentials.refreshToken}`
+    const replacing = currentCredentials.refreshToken
+    const key = `${normalizedApiUrl} ${replacing}`
     let tokens = rotatedFor(key)
     if (!tokens) {
       let pending = clipperRefreshesInFlight.get(key)
@@ -108,7 +111,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
           .then((response) => {
             if (typeof response.accessToken !== 'string' || typeof response.refreshToken !== 'string') throw new ClipperApiError('AuroraCloud returned invalid clipper credentials.', 500, response, 'clipper')
             const next = { accessToken: response.accessToken, refreshToken: response.refreshToken }
-            if (madeAfter === forgotten) rememberRotated(key, next)
+            if (!endedRefreshTokens.has(replacing)) rememberRotated(key, next)
             return next
           })
           .finally(() => clipperRefreshesInFlight.delete(key))

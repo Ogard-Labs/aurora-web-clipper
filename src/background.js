@@ -11,7 +11,7 @@ import { capturePairingRefused } from './popupState.js'
 // However a pairing ends (refused, Disconnect in the popup, the 403 cleanup),
 // the replaced capture tokens this worker remembered go with it.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && 'clipperCredentials' in changes && !changes.clipperCredentials.newValue) forgetClipperTokens()
+  if (area === 'local' && 'clipperCredentials' in changes && !changes.clipperCredentials.newValue) forgetClipperTokens(changes.clipperCredentials.oldValue?.refreshToken ?? null)
 })
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -38,15 +38,14 @@ function errorResponse(error) {
 
 // AuroraCloud refused the clipper's own capture token (and a refresh failed,
 // or the refreshed token was refused too), so the pairing has ended: its
-// credentials and every workspace authorization made under them go, and the
-// replaced tokens this worker remembered are forgotten. The account session
+// credentials and every workspace authorization made under them go (the
+// storage listener above forgets the replaced tokens). The account session
 // stays. A pairing that replaced the refused one while the request was out
 // (paired again) stays too.
 async function endPairingIfRefused(error) {
   if (!capturePairingRefused(error)) return
   try {
     if (!(await refusedPairingStillStored(chrome.storage.local, error))) return
-    forgetClipperTokens()
     await chrome.storage.local.remove(['clipperCredentials', 'clipperAuthorizations'])
   } catch {
     // Storage failed; the next request is refused the same way.
