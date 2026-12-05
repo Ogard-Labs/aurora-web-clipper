@@ -1322,21 +1322,36 @@ test('a retry whose pairing AuroraCloud refused while it was out says it was ref
 })
 
 for (const refused of [true, false]) {
-  test(`a clip holding a token its pairing has replaced since hears how the pairing ended (${refused ? 'refused' : 'turned off'}) (AUR-219)`, async () => {
-    // Another clip refreshed r1 to r2 (remembered), then the pairing holding r2 ended.
-    const server = tokenServer(apiUrl, 'aur_clip_r_chain1')
-    await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_chain1'), fetchImpl: server.fetchImpl }).listClipperAuthorizations()
-    assert.equal(server.calls.refreshes, 1)
-    forgetClipperTokens('aur_clip_r_chain1_1', { refused })
-    const holdingOld = holding('aur_clip_r_chain1')
-    // Its pre-send check finds the pairing gone ...
-    const stopped = asEndedPairing(new ClipperDisconnectedError(), holdingOld)
-    // ... and a refresh with the old token is not sent.
-    const refreshed = await createClipperApi({ apiUrl, credentials: holdingOld, fetchImpl: server.fetchImpl }).refreshClipperCredential().catch((caught) => caught)
-    for (const error of [stopped, refreshed]) {
-      if (refused) assert.ok(error.status === 401 && error.credential === 'clipper' && error.pairingUsed.refreshToken === 'aur_clip_r_chain1', String(error))
-      else assert.ok(error instanceof ClipperDisconnectedError, String(error))
-    }
-    assert.equal(server.calls.refreshes, 1, 'no refresh is sent with the replaced token')
-  })
+  for (const [held, ended] of [['aur_clip_r_chain1', 'aur_clip_r_chain1_1'], ['aur_clip_r_chain1_1', 'aur_clip_r_chain1']]) {
+    const which = held === 'aur_clip_r_chain1' ? 'its pairing has replaced since' : 'a refresh handed out just before its pairing ended'
+    test(`a clip holding a token ${which} hears how the pairing ended (${refused ? 'refused' : 'turned off'}) (AUR-219)`, async () => {
+      // One clip refreshed r1 to r1_1 (remembered); then the pairing ended, stored with `ended`.
+      const server = tokenServer(apiUrl, 'aur_clip_r_chain1')
+      await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_chain1'), fetchImpl: server.fetchImpl }).listClipperAuthorizations()
+      assert.equal(server.calls.refreshes, 1)
+      forgetClipperTokens(ended, { refused })
+      const holdingOther = holding(held)
+      // Its pre-send check finds the pairing gone ...
+      const stopped = asEndedPairing(new ClipperDisconnectedError(), holdingOther)
+      // ... and a refresh with the token it holds is not sent.
+      const refreshed = await createClipperApi({ apiUrl, credentials: holdingOther, fetchImpl: server.fetchImpl }).refreshClipperCredential().catch((caught) => caught)
+      for (const error of [stopped, refreshed]) {
+        if (refused) assert.ok(error.status === 401 && error.credential === 'clipper' && error.pairingUsed.refreshToken === held, String(error))
+        else assert.ok(error instanceof ClipperDisconnectedError, String(error))
+      }
+      assert.equal(server.calls.refreshes, 1, 'no refresh is sent with a token of the ended pairing')
+    })
+  }
 }
+
+test('a pairing ending marks only its own chain of tokens, not another pairing\'s (AUR-219)', async () => {
+  const ours = tokenServer(apiUrl, 'aur_clip_r_ownchain')
+  const theirs = tokenServer(apiUrl, 'aur_clip_r_otherchain')
+  await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_ownchain'), fetchImpl: ours.fetchImpl }).listClipperAuthorizations()
+  await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_otherchain'), fetchImpl: theirs.fetchImpl }).listClipperAuthorizations()
+  forgetClipperTokens('aur_clip_r_ownchain_1', { refused: true })
+  assert.equal(endedClipperPairingCount(), 2, 'the ended token and the one it replaced')
+  const error = new ClipperDisconnectedError()
+  assert.equal(asEndedPairing(error, holding('aur_clip_r_otherchain')), error)
+  assert.equal(asEndedPairing(error, holding('aur_clip_r_otherchain_1')), error)
+})

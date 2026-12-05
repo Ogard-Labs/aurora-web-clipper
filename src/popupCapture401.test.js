@@ -603,3 +603,16 @@ test('a refused clip that could not be kept does not suggest Retry, even when an
   assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: true, waiting: false }))
   assert.equal(popup.element('statusAction').textContent, 'Pair again')
 })
+
+for (const pairedAgain of [true, false]) {
+  test(`a refused clip says this browser was paired again only when the worker says so (${pairedAgain ? 'paired again' : 'the refused pairing is still stored'})`, async () => {
+    // The worker answers the popup's clip; the stored pairing is valid.
+    const refusal = { ok: false, error: 'Clipper authorization is invalid.', code: null, status: 401, credential: 'clipper', waitingCaptureId: null, pairedAgain }
+    const popup = await loadExtension({ local: { session, ...paired }, sync: { apiUrl, workspaceId: encryptedId }, fetch: aurora(), worker: false, onMessage: async (message) => (message.type === 'AURORA_CLIP' ? refusal : message.type === 'AURORA_LIST_WORKSPACES' ? { ok: true, workspaces } : undefined) })
+    await popup.clipButton('page').listeners.click[0]()
+    await settle()
+    assert.equal(popup.statusText(), pairedAgain ? pairedAgainMessage({ waiting: false }) : 'Clipper authorization is invalid.')
+    assert.equal(popup.visible('statusAction'), false, 'no Pair again while a pairing is stored')
+    assert.deepEqual(popup.chrome.storage.local.data.session, session)
+  })
+}

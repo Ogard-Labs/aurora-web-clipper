@@ -80,6 +80,13 @@ export function retryFitsPairing(context, credentials, pairedApiUrl = null) {
   return !pairedApiUrl || sameApiUrl(pairedApiUrl, context.apiUrl)
 }
 
+// Whether `stored` is exactly the pairing a request was made with: the same
+// client and pairing ID, and the same refresh token (a request made without
+// one is not taken for a pairing that has one).
+export function isPairing(stored, pairing) {
+  return samePairing(stored, pairing) && (stored.refreshToken ?? null) === (pairing?.refreshToken ?? null)
+}
+
 async function storedPairing(storage) {
   const current = await storage.get([CREDENTIALS_KEY])
   return record(current[CREDENTIALS_KEY])
@@ -271,7 +278,7 @@ export function createClipperState({ storage, now = () => Date.now() }) {
     endRefusedPairing({ status, workspaceId = null, pairing, beforeRemoving }) {
       return serially(async () => {
         const stored = await storedPairing(storage)
-        if (!samePairing(stored, pairing) || (stored.refreshToken ?? null) !== (pairing?.refreshToken ?? null)) return false
+        if (!isPairing(stored, pairing)) return false
         beforeRemoving?.()
         if (status === 401) {
           await storage.remove([CREDENTIALS_KEY, AUTHORIZATIONS_KEY])

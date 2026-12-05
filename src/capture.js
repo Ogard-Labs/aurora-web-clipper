@@ -389,9 +389,9 @@ async function sealToCaptureKey(payload, captureKey, context) {
   }
 }
 
-// `onWaiting` hears the capture ID once this clip waits to be sent, and null
-// if it stops waiting without being sent; the popup suggests Retry pending
-// capture only for a refused clip that waits.
+// `onWaiting` hears the capture ID once this clip waits to be sent. When
+// AuroraCloud refuses the capture token, the clip keeps waiting, and the popup
+// suggests Retry pending capture only for a refused clip that waits.
 export async function encryptedCapture({ storage, apiUrl, credentials, authorization, workspaceId, mode, page, note = '', tags = [], fetchImpl = fetch, onWaiting = () => {} }) {
   if (IMAGE_MODES.has(mode)) throw new CaptureBlockedError("Screenshots aren't available for encrypted workspaces yet.", 'IMAGE_ENCRYPTED')
   // The capture token goes only to the AuroraCloud this browser was paired
@@ -439,10 +439,7 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
       } catch (resealError) {
         // The popup says the clip was not sent, so the first attempt's waiting
         // copy, sealed for the old key, is not kept either.
-        if (resealError instanceof UnusableCaptureKeyError) {
-          await state.clearPreparedCapture(captureId)
-          onWaiting(null)
-        }
+        if (resealError instanceof UnusableCaptureKeyError) await state.clearPreparedCapture(captureId)
         throw resealError
       }
     }

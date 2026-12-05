@@ -100,7 +100,8 @@ function rotatedFor(key) {
 // `refused` says AuroraCloud refused it. Once said, that stays: the storage
 // listener, which can't tell why a pairing was removed, doesn't undo it. A
 // clip may still hold a refresh token this pairing has replaced since that
-// clip read it; those tokens ended with the pairing too, the same way.
+// clip read it, or one a refresh handed out just before the pairing ended;
+// those tokens ended with the pairing too, the same way.
 export function forgetClipperTokens(endedRefreshToken = null, { refused = false } = {}) {
   const at = Date.now()
   pruneClipperTokens(at)
@@ -109,7 +110,9 @@ export function forgetClipperTokens(endedRefreshToken = null, { refused = false 
     for (let grew = true; grew;) {
       grew = false
       for (const entry of rotatedClipperTokens.values()) {
-        if (ended.has(entry.tokens.refreshToken) && !ended.has(entry.replaced)) { ended.add(entry.replaced); grew = true }
+        for (const [from, to] of [[entry.tokens.refreshToken, entry.replaced], [entry.replaced, entry.tokens.refreshToken]]) {
+          if (ended.has(from) && !ended.has(to)) { ended.add(to); grew = true }
+        }
       }
     }
     for (const token of ended) endedRefreshTokens.set(token, { at, refused: refused || Boolean(endedRefreshTokens.get(token)?.refused) })

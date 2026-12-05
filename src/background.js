@@ -3,7 +3,7 @@ import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, c
 import { CLIP_PAGE_COMMAND, MENU_ITEMS, SUCCESS_BADGE_MS, badgeFor, requestFromMenu } from './menus.js'
 import { OAuthCancelledError, runOAuthSignIn } from './oauth.js'
 import { forgetClipperTokens } from './clipperApi.js'
-import { RETRY_KEY, createClipperState } from './clipperState.js'
+import { RETRY_KEY, createClipperState, isPairing } from './clipperState.js'
 import { capturePairingRefused } from './popupState.js'
 
 // Every capture, from the popup, the right-click menu or the shortcut, runs
@@ -95,13 +95,21 @@ function errorResponse(error) {
 // still ends the pairing here. The account session stays. A pairing that
 // replaced the refused one while the request was out (paired again) stays
 // too. It runs in the same queue as Disconnect and every other write of the
-// pairing (clipperState.js).
+// pairing (clipperState.js). The answer says whether another pairing is stored
+// now (`pairedAgain`), so the popup never takes a refused pairing it couldn't
+// remove for a new one.
 async function endPairingIfRefused(error) {
-  if (!capturePairingRefused(error)) return
+  if (!capturePairingRefused(error)) return {}
   try {
     await endRefusedPairing(retryState(), error)
   } catch {
     // Storage failed; the next request is refused the same way.
+  }
+  try {
+    const { clipperCredentials } = await chrome.storage.local.get({ clipperCredentials: null })
+    return { pairedAgain: Boolean(clipperCredentials) && !isPairing(clipperCredentials, error.pairingUsed) }
+  } catch {
+    return { pairedAgain: false }
   }
 }
 
@@ -240,7 +248,7 @@ async function finishCrop(message, sender) {
 async function report(result, tabId) {
   const { apiUrl } = await chrome.storage.sync.get({ apiUrl: DEFAULT_API_URL })
   const message = result.ok ? (result.path === 'encrypted' ? 'Encrypted clip queued. It will appear after Aurora unlocks this workspace.' : 'Saved to Aurora Inbox.') : result.error
-  await chrome.storage.session.set({ lastCapture: { ok: result.ok, message, notice: result.notice ?? null, objectId: result.objectId ?? null, apiUrl: normalizeApiUrl(apiUrl), status: result.status ?? null, credential: result.credential ?? null, waitingCaptureId: result.waitingCaptureId ?? null, at: Date.now() } })
+  await chrome.storage.session.set({ lastCapture: { ok: result.ok, message, notice: result.notice ?? null, objectId: result.objectId ?? null, apiUrl: normalizeApiUrl(apiUrl), status: result.status ?? null, credential: result.credential ?? null, waitingCaptureId: result.waitingCaptureId ?? null, pairedAgain: result.pairedAgain === true, at: Date.now() } })
   if (typeof tabId !== 'number') return
   const badge = badgeFor(result)
   await chrome.action.setBadgeBackgroundColor({ tabId, color: badge.color })
@@ -249,15 +257,16 @@ async function report(result, tabId) {
 }
 
 // A failed clip says whether it waits to be sent (`waitingCaptureId`), so
-// the popup suggests Retry pending capture only for a clip that does.
+// the popup suggests Retry pending capture only for a clip that does, and,
+// when AuroraCloud refused the capture token, whether this browser was paired
+// again meanwhile (`pairedAgain`).
 async function runAndReport(request) {
   let response
   let waitingCaptureId = null
   try {
     response = { ok: true, ...(await clip({ ...request, onWaiting: (captureId) => { waitingCaptureId = captureId } })) }
   } catch (error) {
-    await endPairingIfRefused(error)
-    response = { ...errorResponse(error), waitingCaptureId }
+    response = { ...errorResponse(error), waitingCaptureId, ...(await endPairingIfRefused(error)) }
   }
   if (!response.pending) await report(response, response.tabId ?? request.tabId).catch(() => {})
   return response
@@ -334,8 +343,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     chrome.storage.local.get({ clipperCredentials: null })
       .then(({ clipperCredentials }) => retryPreparedCapture({ storage: chrome.storage.local, credentials: clipperCredentials, onWaiting: (captureId) => { waitingCaptureId = captureId } }))
       .then((result) => sendResponse({ ok: true, captureId: result?.captureId ?? null }), async (error) => {
-        await endPairingIfRefused(error)
-        sendResponse({ ...errorResponse(error), waitingCaptureId })
+        sendResponse({ ...errorResponse(error), waitingCaptureId, ...(await endPairingIfRefused(error)) })
       })
     return true
   }
