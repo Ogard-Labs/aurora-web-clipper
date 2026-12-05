@@ -278,6 +278,7 @@ test('Retry pending capture refused while this browser was paired again says enc
 })
 
 test('when a refused capture token ends the pairing, the worker forgets the replaced tokens it remembered', async () => {
+  resetClipperTokenMemory()
   // The refresh works, then AuroraCloud refuses the new token too: the pairing ends.
   const fetch = async (url, init = {}) => {
     const { pathname } = new URL(url)
@@ -371,6 +372,9 @@ test('a clip that read the pairing before Disconnect puts no tokens back when it
   await until(() => 'lastCapture' in worker.chrome.storage.session.data)
   assert.equal(refused, true, 'the clip refreshed after Disconnect')
   assert.equal(rememberedClipperTokenCount(), 0)
+  assert.equal('clipperCredentials' in worker.chrome.storage.local.data, false, 'Disconnect stays: the refreshed pairing is not written back')
+  assert.equal(worker.chrome.storage.session.data.lastCapture.message, 'Encrypted capture was turned off in this browser, so the clip was not sent.')
+  assert.equal(worker.requests.filter((request) => new URL(request.url).pathname === capturesPath).length, 1, 'not sent again with the new token')
 })
 
 test('paired again with another account: the popup does not tell the person to use Retry for a clip the new pairing cannot send', async () => {

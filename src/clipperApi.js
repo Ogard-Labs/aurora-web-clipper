@@ -75,10 +75,25 @@ export function forgetClipperTokens(endedRefreshToken = null) {
   if (typeof endedRefreshToken === 'string') endedRefreshTokens.set(endedRefreshToken, at)
 }
 
-// For tests: starts with nothing remembered and no pairing ended.
+// The same message and code as Disconnect's own error in clipperState.js.
+export class ClipperPairingEndedError extends Error {
+  constructor() {
+    super('Encrypted capture was turned off in this browser, so the clip was not sent.')
+    this.name = 'ClipperPairingEndedError'
+    this.code = 'CLIPPER_DISCONNECTED'
+  }
+}
+
+// For tests: starts with nothing remembered, no refresh out and no pairing ended.
 export function resetClipperTokenMemory() {
   rotatedClipperTokens.clear()
+  clipperRefreshesInFlight.clear()
   endedRefreshTokens.clear()
+}
+
+// For tests: how many ended pairings are kept.
+export function endedClipperPairingCount() {
+  return endedRefreshTokens.size
 }
 
 // For tests: how many replaced tokens are remembered.
@@ -138,6 +153,10 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
       // Labelled here as well, for a caller that awaits the refresh itself.
       tokens = await pending.catch((error) => { throw madeWith('clipper', error, currentCredentials) })
     }
+    // The pairing ended while the refresh was out (Disconnect, or the cleanup
+    // after a refusal): its new tokens are neither saved nor used, so the
+    // pairing isn't written back and the clip isn't sent.
+    if (pairingEnded(replacing)) throw new ClipperPairingEndedError()
     currentCredentials = { ...currentCredentials, ...tokens }
     await onCredentials?.(currentCredentials)
     return currentCredentials
