@@ -158,6 +158,13 @@ export async function loadExtension({ local = {}, sync = {}, session = {}, fetch
     },
     scripting: { async executeScript() { return [{ result: structuredClone(TEST_PAGE) }] } },
     action: { async setBadgeText() {}, async setBadgeBackgroundColor() {} },
+    alarms: {
+      set: new Map(),
+      async create(name, info) { this.set.set(name, { name, ...info }) },
+      async get(name) { return this.set.get(name) },
+      async clear(name) { return this.set.delete(name) },
+      onAlarm: event(),
+    },
     contextMenus: { onClicked: event(), removeAll() {}, create() {} },
     commands: { onCommand: event() },
     identity: {},
@@ -182,6 +189,14 @@ export async function loadExtension({ local = {}, sync = {}, session = {}, fetch
   await settle()
   return {
     chrome,
+    // Sends a message to the worker as a script in a page tab would.
+    fromTab: (message) => new Promise((resolve) => {
+      let waiting = false
+      for (const listener of onRuntimeMessage.listeners) {
+        if (listener(message, { id: runtimeId, tab: { id: 7 } }, resolve) === true) waiting = true
+      }
+      if (!waiting) resolve(undefined)
+    }),
     messages,
     requests,
     element,

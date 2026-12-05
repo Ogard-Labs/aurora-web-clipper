@@ -20,6 +20,16 @@ function madeWith(credential, error) {
   return error
 }
 
+// AuroraCloud rotates the clipper's refresh token on every refresh and keeps
+// no grace for the old one, so a second refresh with it is refused (401). Two
+// clips refreshing at once, or one still holding the old token, would then end
+// a pairing that is still good. So concurrent refreshes of one token share a
+// single request, and a caller still holding a rotated token gets the tokens
+// that replaced it, as refreshSession in auth.js does for the account session.
+const clipperRefreshesInFlight = new Map()
+const rotatedClipperTokens = new Map()
+const ROTATED_TOKENS_MEMORY_MS = 10 * 60 * 1000
+
 export function normalizeClipperApiUrl(value) {
   const normalized = String(value || '').trim().replace(/\/+$/, '')
   if (!normalized) throw new Error('CLIPPER_API_URL_REQUIRED')
@@ -53,9 +63,25 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
 
   async function refreshClipperCredential() {
     if (!currentCredentials?.refreshToken) throw new ClipperApiError('Clipper authorization is unavailable.', 401, {}, 'clipper')
-    const response = await request('/api/clipper/token/refresh', { method: 'POST', body: JSON.stringify({ refreshToken: currentCredentials.refreshToken }) }).catch((error) => { throw madeWith('clipper', error) })
-    if (typeof response.accessToken !== 'string' || typeof response.refreshToken !== 'string') throw new ClipperApiError('AuroraCloud returned invalid clipper credentials.', 500, response, 'clipper')
-    currentCredentials = { ...currentCredentials, accessToken: response.accessToken, refreshToken: response.refreshToken }
+    const key = `${normalizedApiUrl} ${currentCredentials.refreshToken}`
+    const rotated = rotatedClipperTokens.get(key)
+    let tokens = rotated && Date.now() - rotated.at < ROTATED_TOKENS_MEMORY_MS ? rotated.tokens : null
+    if (!tokens) {
+      let pending = clipperRefreshesInFlight.get(key)
+      if (!pending) {
+        pending = request('/api/clipper/token/refresh', { method: 'POST', body: JSON.stringify({ refreshToken: currentCredentials.refreshToken }) })
+          .then((response) => {
+            if (typeof response.accessToken !== 'string' || typeof response.refreshToken !== 'string') throw new ClipperApiError('AuroraCloud returned invalid clipper credentials.', 500, response, 'clipper')
+            const next = { accessToken: response.accessToken, refreshToken: response.refreshToken }
+            rotatedClipperTokens.set(key, { tokens: next, at: Date.now() })
+            return next
+          })
+          .finally(() => clipperRefreshesInFlight.delete(key))
+        clipperRefreshesInFlight.set(key, pending)
+      }
+      tokens = await pending.catch((error) => { throw madeWith('clipper', error) })
+    }
+    currentCredentials = { ...currentCredentials, ...tokens }
     await onCredentials?.(currentCredentials)
     return currentCredentials
   }

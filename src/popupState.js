@@ -22,9 +22,12 @@ export function accountSessionRefused(response) {
   return response?.status === 401 && response?.credential === 'session'
 }
 
-export function pairingEndedMessage({ signedIn }) {
+// `waiting`: a clip that wasn't sent waits in this browser, and pairing again
+// with the same account lets Retry pending capture send it.
+export function pairingEndedMessage({ signedIn, waiting = false }) {
   const ended = "The clip wasn't sent: Aurora no longer accepts this browser's encrypted capture, so it was turned off here."
-  return signedIn ? `${ended} You're still signed in. Pair this browser again to clip into encrypted workspaces.` : `${ended} Sign in, then pair this browser again to clip into encrypted workspaces.`
+  const retry = waiting ? ', then use Retry pending capture' : ''
+  return signedIn ? `${ended} You're still signed in. Pair this browser again${retry}.` : `${ended} Sign in and pair this browser again${retry}.`
 }
 
 export function shouldStopPairingPoll(error, expiresAt, now = Date.now()) {

@@ -453,11 +453,23 @@ async function withBothKeys({ storage, state, prepared }) {
   }
 }
 
+const sameApi = (a, b) => String(a ?? '').trim().replace(/\/+$/, '') === String(b ?? '').trim().replace(/\/+$/, '')
+
 export async function retryPreparedCapture({ storage, credentials, fetchImpl = fetch }) {
   const state = createClipperState({ storage })
   const [prepared] = await state.getPreparedCaptures()
   if (!prepared) return null
   const { workspaceId, captureId } = prepared.context
+  // A retry saved under another pairing (another client, or another
+  // AuroraCloud) is not sent with this pairing's tokens: they would go to that
+  // retry's server, and a 401 from it would end this pairing. It moves behind
+  // the others. Pairing this browser again with the same account keeps its
+  // client, so its retries still go.
+  const { clipperSettings } = await storage.get({ clipperSettings: {} })
+  if (prepared.context.clientId !== credentials?.clientId || (clipperSettings?.apiUrl && !sameApi(clipperSettings.apiUrl, prepared.context.apiUrl))) {
+    await state.deferPreparedCapture(captureId)
+    throw new CaptureBlockedError("This clip was saved under an earlier pairing of this browser, so it can't be sent with this one.", 'RETRY_OTHER_PAIRING')
+  }
   const { api } = scopedApi({ storage, apiUrl: prepared.context.apiUrl, credentials, workspaceId, fetchImpl })
   const send = (item) => api.submitEncryptedCapture({ workspaceId: item.context.workspaceId, captureId: item.context.captureId, generation: item.context.generation, envelopeVersion: item.envelope.version, envelope: item.envelope })
   // A retry that can't be sealed again for a rotated key (its stored clip is

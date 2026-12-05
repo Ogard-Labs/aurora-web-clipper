@@ -26,9 +26,9 @@ function aurora({ refuse = [] } = {}) {
     const { pathname } = new URL(url)
     if (refuse.includes(pathname)) return jsonResponse(401, { error: pathname.includes('/clipper/') ? 'Clipper authorization is invalid.' : 'Session expired.' })
     if (pathname === '/workspaces') return jsonResponse(200, { items: workspaces })
-    if (pathname === '/api/clipper/pairings' && init.method === 'POST') return jsonResponse(201, { pairingCode: 'ABCD1234', expiresAt: new Date(Date.now() + 600_000).toISOString() })
-    // The pairing poll stops at once, so no timer outlives the test.
-    if (pathname.endsWith('/exchange')) return jsonResponse(400, { error: 'Not approved in this test.' })
+    if (pathname === '/api/clipper/pairings' && init.method === 'POST') return jsonResponse(201, { pairingCode: 'ABCD1234', expiresAt: new Date(Date.now() + 1000).toISOString() })
+    // Not approved yet; the pairing expires in a second, so no poll outlives the test.
+    if (pathname.endsWith('/exchange')) return jsonResponse(410, { error: 'Not approved yet.' })
     return jsonResponse(404, { error: `Not in this test: ${pathname}` })
   }
 }
@@ -45,7 +45,7 @@ test('a 401 for the capture token ends only the pairing: the account sign-in sta
   assert.deepEqual(local.session, session, 'still signed in')
   assert.equal('clipperCredentials' in local, false)
   assert.equal('clipperAuthorizations' in local, false, 'every workspace authorization made under the refused token goes')
-  assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: true }))
+  assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: true, waiting: true }))
   assert.equal(popup.element('status').dataset.kind, 'error')
   assert.equal(popup.element('statusAction').hidden, false)
   assert.equal(popup.element('statusAction').textContent, 'Pair again')
@@ -53,10 +53,19 @@ test('a 401 for the capture token ends only the pairing: the account sign-in sta
   assert.ok(popup.requests.some((request) => request.url.endsWith(capturesPath) && request.authorization === 'Bearer aur_clip_a_test'))
   assert.equal(popup.requests.some((request) => request.url.endsWith('/auth/refresh')), false, 'the account session is not touched')
 
-  // Pair again starts a new pairing with the account session.
-  await popup.element('statusAction').click()
+  // Pair again starts one new pairing with the account session, and the offer goes.
+  const pairAgain = popup.element('statusAction')
+  const handlers = pairAgain.listeners.click
+  await pairAgain.click()
   await settle()
-  assert.ok(popup.requests.some((request) => request.url.endsWith('/api/clipper/pairings') && request.method === 'POST' && request.authorization === 'Bearer account-access'))
+  const starts = () => popup.requests.filter((request) => request.url.endsWith('/api/clipper/pairings') && request.method === 'POST')
+  assert.deepEqual(starts().map((request) => request.authorization), ['Bearer account-access'])
+  assert.equal(pairAgain.hidden, true)
+  assert.equal(popup.element('stateApprove').hidden, false, 'the new code shows')
+  // Even a second press that got through starts no second pairing.
+  for (const handler of handlers) await handler()
+  await settle()
+  assert.equal(starts().length, 1)
 })
 
 test('a 401 for the capture token with nobody signed in asks to sign in, then pair again', async () => {
@@ -64,7 +73,7 @@ test('a 401 for the capture token with nobody signed in asks to sign in, then pa
   await popup.clipButton('page').click()
   await settle()
 
-  assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: false }))
+  assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: false, waiting: true }))
   assert.equal(popup.element('statusAction').hidden, true)
   assert.equal(popup.element('stateConnect').hidden, false, 'the sign-in form shows')
   assert.equal('clipperCredentials' in popup.chrome.storage.local.data, false)
@@ -102,9 +111,10 @@ test('a 401 for the capture token on a shortcut clip ends only the pairing; the 
   await settle()
   assert.deepEqual(worker.chrome.storage.local.data.session, session)
   assert.equal('clipperCredentials' in worker.chrome.storage.local.data, false)
+  assert.equal('clipperAuthorizations' in worker.chrome.storage.local.data, false, 'every workspace authorization goes')
 
   const popup = await loadExtension({ local: worker.chrome.storage.local.data, sync: { apiUrl, workspaceId: encryptedId }, session: worker.chrome.storage.session.data, fetch: aurora() })
-  assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: true }))
+  assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: true, waiting: true }))
   assert.equal(popup.element('statusAction').textContent, 'Pair again')
 })
 
@@ -122,6 +132,45 @@ test('a 401 for the capture token on Retry pending capture ends only the pairing
   await settle()
   assert.deepEqual(popup.chrome.storage.local.data.session, session)
   assert.equal('clipperCredentials' in popup.chrome.storage.local.data, false)
-  assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: true }))
+  assert.equal('clipperAuthorizations' in popup.chrome.storage.local.data, false, 'every workspace authorization goes')
+  assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: true, waiting: true }))
   assert.equal(popup.element('statusAction').textContent, 'Pair again')
+})
+
+test('Pair again with an access token that has expired refreshes the account session once and starts the pairing with the new token', async () => {
+  // The access token expires after the clip, before Pair again.
+  let expired = false
+  const fetch = async (url, init = {}) => {
+    const { pathname } = new URL(url)
+    const bearer = new Headers(init.headers).get('Authorization')
+    if (pathname === '/auth/refresh') return jsonResponse(200, { accessToken: 'account-access-2', refreshToken: 'account-refresh-2', user: session.user })
+    if (expired && bearer === 'Bearer account-access') return jsonResponse(401, { error: 'Token expired.' })
+    return aurora({ refuse: capturePaths })(url, init)
+  }
+  const popup = await loadExtension({ local: { session: { ...session, refreshToken: 'account-refresh-pair' }, ...paired }, sync: { apiUrl, workspaceId: encryptedId }, fetch })
+  await popup.clipButton('page').click()
+  expired = true
+  await popup.element('statusAction').click()
+  await settle()
+  const starts = popup.requests.filter((request) => request.url.endsWith('/api/clipper/pairings')).map((request) => request.authorization)
+  assert.deepEqual(starts, ['Bearer account-access', 'Bearer account-access-2'])
+  assert.equal(popup.element('stateApprove').hidden, false)
+  assert.equal(popup.chrome.storage.local.data.session.accessToken, 'account-access-2')
+})
+
+test('Pair again when the account session is refused too signs out and says so', async () => {
+  let workspaceLists = 0
+  const fetch = async (url, init = {}) => {
+    const { pathname } = new URL(url)
+    if (pathname === '/workspaces' && (workspaceLists += 1) > 1) return jsonResponse(401, { error: 'Token expired.' })
+    if (pathname === '/auth/refresh' || pathname === '/api/clipper/pairings') return jsonResponse(401, { error: 'Session expired.' })
+    return aurora({ refuse: capturePaths })(url, init)
+  }
+  const popup = await loadExtension({ local: { session: { ...session, refreshToken: 'account-refresh-refused' }, ...paired }, sync: { apiUrl, workspaceId: encryptedId }, fetch })
+  await popup.clipButton('page').click()
+  await popup.element('statusAction').click()
+  await settle()
+  assert.equal('session' in popup.chrome.storage.local.data, false)
+  assert.equal(popup.element('pairingStatus').textContent, 'Your Aurora session has ended. Sign in again.')
+  assert.equal(popup.element('stateConnect').hidden, false)
 })

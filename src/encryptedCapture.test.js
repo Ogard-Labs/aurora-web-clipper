@@ -265,7 +265,7 @@ test('after a rotation, a key request that cannot reach AuroraCloud shows the ne
   assert.equal(waiting[0].context.generation, 3)
 })
 
-test('a saved unusable key for a clipper whose token AuroraCloud no longer takes (401): signed out, that answer shown', async () => {
+test('a saved unusable key for a clipper whose token AuroraCloud no longer takes (401): the pairing ends, that answer shown', async () => {
   const storage = memoryStorage({ clipperCredentials: credentials })
   const api = stubClipperApi({ submits: [], currentKey: null, authorizations: 401, refresh: 401 })
   await assert.rejects(
@@ -519,4 +519,64 @@ test('a request made with the capture token says so when it fails, its refresh i
     pairing.startClipperPairing({ workspaceId, deviceId: 'device', deviceLabel: 'Clipper', exchangeSecret: 'secret', sessionToken: 'account-access' }),
     (error) => error.status === 401 && error.credential === 'session',
   )
+})
+
+// AuroraCloud rotates the capture token's refresh token with no grace: a
+// second refresh with the old one is refused (AUR-219).
+function rotatingClipperApi(refreshToken) {
+  const calls = { refreshes: 0, sends: [] }
+  // The stored access token has expired: only a refreshed one is taken.
+  let current = { accessToken: null, refreshToken }
+  const fetchImpl = async (url, init = {}) => {
+    const bearer = new Headers(init.headers).get('Authorization')
+    if (url.endsWith('/token/refresh')) {
+      calls.refreshes += 1
+      if (JSON.parse(init.body).refreshToken !== current.refreshToken) return jsonResponse(401, { error: 'Invalid clipper refresh token.' })
+      current = { accessToken: `aur_clip_a_${calls.refreshes}`, refreshToken: `${refreshToken}_${calls.refreshes}` }
+      // Answer after a moment, so a second clip can ask while this one waits.
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      return jsonResponse(200, current)
+    }
+    if (url.endsWith('/captures')) {
+      calls.sends.push(bearer)
+      return bearer === `Bearer ${current.accessToken}` ? jsonResponse(201, { captureId: JSON.parse(init.body).captureId }) : jsonResponse(401, { error: 'Invalid clipper access token.' })
+    }
+    throw new Error(`Unexpected fetch call to ${url}`)
+  }
+  return { fetchImpl, calls }
+}
+
+test('two clips that both find the capture token expired share one refresh, and neither ends the pairing (AUR-219)', async () => {
+  const expired = { ...credentials, accessToken: 'aur_clip_a_old', refreshToken: 'aur_clip_r_concurrent' }
+  const storage = memoryStorage({ clipperCredentials: expired })
+  const api = rotatingClipperApi(expired.refreshToken)
+  const clip = () => encryptedCapture({ storage, apiUrl, credentials: expired, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl })
+  await Promise.all([clip(), clip()])
+  assert.equal(api.calls.refreshes, 1)
+  assert.equal(storage.data.clipperCredentials.refreshToken, 'aur_clip_r_concurrent_1')
+})
+
+test('a clip still holding the capture token another clip already refreshed uses the new one, with no second refresh (AUR-219)', async () => {
+  const expired = { ...credentials, accessToken: 'aur_clip_a_old', refreshToken: 'aur_clip_r_sequential' }
+  const storage = memoryStorage({ clipperCredentials: expired })
+  const api = rotatingClipperApi(expired.refreshToken)
+  const clip = () => encryptedCapture({ storage, apiUrl, credentials: expired, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl })
+  await clip()
+  await clip()
+  assert.equal(api.calls.refreshes, 1)
+  assert.ok(storage.data.clipperCredentials)
+})
+
+test('a retry saved under another pairing is not sent with this pairing\'s tokens and moves behind the others (AUR-219)', async () => {
+  for (const [label, other] of [['another client', { clientId: 'otherclient0001' }], ['another AuroraCloud', { apiUrl: 'https://api.example.test' }]]) {
+    const storage = memoryStorage({ clipperSettings: { apiUrl }, clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(3)) } })
+    const state = createClipperState({ storage })
+    const envelope = await sealCapturePayload({ ...vector.payload, captureId: 'capture00000061' }, vector.recipient.publicKey, { ...vector.context, captureId: 'capture00000061', generation: 3, version: 1 })
+    await state.savePreparedCapture({ context: { apiUrl, workspaceId, clientId: credentials.clientId, captureId: 'capture00000061', generation: 3, ...other }, envelope, receipt: null })
+    await olderBuildRetry(storage, 3, 'capture00000062')
+    const api = stubClipperApi({ submits: [], currentKey: x25519Only(3) })
+    await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), (error) => error.code === 'RETRY_OTHER_PAIRING', label)
+    assert.deepEqual(api.captures, [], label)
+    assert.deepEqual((await state.getPreparedCaptures()).map((item) => item.context.captureId), ['capture00000062', 'capture00000061'], label)
+  }
 })

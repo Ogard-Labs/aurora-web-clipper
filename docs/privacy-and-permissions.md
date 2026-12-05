@@ -75,8 +75,9 @@ terms apply to data sent there.
   `chrome.storage.local`; it does not revoke an existing scoped pairing.
 - When AuroraCloud refuses the clipper's own capture token (and its refresh),
   the clipper removes its scoped credentials and workspace authorizations from
-  this browser and offers to pair again. The interactive Aurora session stays.
-  Only a refused account session signs the clipper out of Aurora.
+  this browser and offers to pair again. The interactive Aurora session, if
+  there is one, stays. Only a refused account session signs the clipper out of
+  Aurora.
 - **Disconnect** removes scoped clipper credentials and workspace authorizations
   from this browser. An administrator can also revoke the clipper in Aurora.
 - **Uninstall** removes the extension and clears its `chrome.storage.local`

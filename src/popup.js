@@ -173,8 +173,24 @@ async function handleMfaEmail() { if (!pendingMfa?.mfaId) return; try { setBusy(
 async function handleMfaVerify() { if (!pendingMfa?.mfaId) return; try { setBusy(true); setBusyStatus('Verifying code...'); const settings = await readSettings(); const method = form.mfaMethod.value || pendingMfa.preferredMethod; if (method === 'email_otp' && !pendingMfa.otpId) pendingMfa = { ...pendingMfa, ...await requestEmailCode({ apiUrl: settings.apiUrl, email: pendingMfa.email || form.email.value.trim(), mfaId: pendingMfa.mfaId }) }; const session = await verifyMfa({ apiUrl: settings.apiUrl, mfaId: pendingMfa.mfaId, otpId: pendingMfa.otpId, method, code: form.mfaCode.value.trim() }); pendingMfa = null; form.mfaCode.value = ''; await saveSession(session); setStatus('Signed in to Aurora.', 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) } }
 
 function appUrl() { return appUrlFor(form.apiUrl.value) }
+// The pairing start uses the account session's access token. If AuroraCloud
+// refuses it, the worker refreshes the session once (and signs out if that is
+// refused too, as the workspace list does), and the start is tried again.
+async function startPairing(api, input) {
+  const used = currentSession.accessToken
+  try { return await api.startClipperPairing({ ...input, sessionToken: used }) } catch (error) {
+    if (!accountSessionRefused(error)) throw error
+    const listed = await chrome.runtime.sendMessage({ type: 'AURORA_LIST_WORKSPACES' }).catch(() => null)
+    if (accountSessionRefused(listed)) { await clearSession(); throw new Error('Your Aurora session has ended. Sign in again.') }
+    currentSession = validSession((await chrome.storage.local.get({ session: null })).session)
+    if (!currentSession?.accessToken || currentSession.accessToken === used) throw error
+    return api.startClipperPairing({ ...input, sessionToken: currentSession.accessToken })
+  }
+}
+
 async function handlePair() {
-  try { setBusy(true); const settings = await readSettings(true); if (!currentSession?.accessToken) throw new Error('Sign in before pairing this clipper.'); const saved = (await chrome.storage.local.get({ clipperSettings: {} })).clipperSettings || {}; const device = { deviceId: saved.deviceId || `clipper_${generateId()}`, deviceLabel: saved.deviceLabel || 'Aurora Web Clipper' }; const exchangeSecret = randomSecret(); const api = createClipperApi({ apiUrl: settings.apiUrl }); const pairing = await api.startClipperPairing({ ...device, ...settings, exchangeSecret, sessionToken: currentSession.accessToken }); pendingPairing = { ...pairing, ...settings, ...device, exchangeSecret }; await chrome.storage.local.set({ pendingClipperPairing: pendingPairing, clipperSettings: { ...saved, ...device, apiUrl: settings.apiUrl } }); setPairingStatus('Approve this browser in Aurora. Recovery phrases never enter the extension.'); render(); void pollPairing() } catch (error) { setPairingStatus(error.message || String(error), 'error') } finally { setBusy(false) }
+  if (pendingPairing) return
+  try { setBusy(true); const settings = await readSettings(true); if (!currentSession?.accessToken) throw new Error('Sign in before pairing this clipper.'); const saved = (await chrome.storage.local.get({ clipperSettings: {} })).clipperSettings || {}; const device = { deviceId: saved.deviceId || `clipper_${generateId()}`, deviceLabel: saved.deviceLabel || 'Aurora Web Clipper' }; const exchangeSecret = randomSecret(); const api = createClipperApi({ apiUrl: settings.apiUrl }); const pairing = await startPairing(api, { ...device, ...settings, exchangeSecret }); pendingPairing = { ...pairing, ...settings, ...device, exchangeSecret }; await chrome.storage.local.set({ pendingClipperPairing: pendingPairing, clipperSettings: { ...saved, ...device, apiUrl: settings.apiUrl } }); setPairingStatus('Approve this browser in Aurora. Recovery phrases never enter the extension.'); render(); void pollPairing() } catch (error) { setPairingStatus(error.message || String(error), 'error') } finally { setBusy(false) }
 }
 
 async function pollPairing() {
@@ -196,7 +212,7 @@ async function reloadCaptureState() {
 // sign-in, if any, stays, and the popup offers to pair again.
 function showPairingEnded() {
   const signedIn = Boolean(currentSession?.accessToken && currentSession?.refreshToken)
-  setStatus(pairingEndedMessage({ signedIn }), 'error'); if (signedIn) setStatusAction('Pair again', handlePair)
+  setStatus(pairingEndedMessage({ signedIn, waiting: pendingRetries.length > 0 }), 'error'); if (signedIn) setStatusAction('Pair again', () => { setStatus(''); return handlePair() })
 }
 
 function showSaved(message, objectId, apiUrl = form.apiUrl.value) { setStatus(message, 'success'); if (objectId) setStatusAction('Open in Aurora', () => chrome.tabs.create({ url: objectUrl(apiUrl, objectId) })) }

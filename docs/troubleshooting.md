@@ -38,9 +38,10 @@
   key.
 - If the clipper says Aurora no longer accepts this browser's encrypted
   capture, its own capture token was refused (revoked, or expired after a long
-  time unused). Encrypted capture is turned off in this browser; your Aurora
-  sign-in in the clipper stays. Select **Pair again**, or sign in first if you
-  are not signed in, and approve the new code in Aurora.
+  time unused). Encrypted capture is turned off in this browser. If you are
+  signed in to the clipper, that sign-in stays: select **Pair again**.
+  Otherwise sign in and select **Enable encrypted capture**. Approve the new
+  code in Aurora, then select **Retry pending capture** if a clip is waiting.
 - A successful encrypted clip may briefly show as pending. It appears in Inbox
   after a trusted Aurora client unlocks and materializes the workspace.
 
