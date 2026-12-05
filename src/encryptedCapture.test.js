@@ -680,7 +680,7 @@ test('a new encrypted clip sends nothing to an API URL other than the one this b
   const storage = memoryStorage({ clipperCredentials: credentials, clipperSettings: { apiUrl: 'https://api.paired.example' } })
   const requests = []
   const fetchImpl = async (url) => { requests.push(url); throw new Error(`Unexpected fetch call to ${url}`) }
-  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.code === 'PAIRED_WITH_OTHER_API' && error.message.includes('https://api.paired.example'))
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.code === 'PAIRED_WITH_OTHER_API' && error.message === 'Encrypted capture in this browser is paired with https://api.paired.example. Set that API URL again in Connection settings to clip into this workspace.')
   assert.deepEqual(requests, [])
   assert.ok(storage.data.clipperCredentials, 'the pairing stays')
 })
