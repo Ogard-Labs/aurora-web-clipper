@@ -616,3 +616,23 @@ for (const pairedAgain of [true, false]) {
     assert.deepEqual(popup.chrome.storage.local.data.session, session)
   })
 }
+
+test('when the worker cannot remove a refused pairing, it does not say this browser was paired again', async () => {
+  const waiting = await loadExtension({ local: { session, ...paired }, sync: { apiUrl, workspaceId: encryptedId }, fetch: aurora() })
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch') }
+  await waiting.clipButton('page').click()
+  await settle()
+  // A stored pairing without its access token: only the worker's own cleanup runs, and its write fails.
+  const { accessToken: _, ...tokenless } = paired.clipperCredentials
+  const popup = await loadExtension({ local: { ...waiting.chrome.storage.local.data, clipperCredentials: tokenless }, sync: { apiUrl, workspaceId: encryptedId }, fetch: aurora() })
+  const remove = popup.chrome.storage.local.remove
+  popup.chrome.storage.local.remove = async (keys) => {
+    if ([keys].flat().includes('clipperCredentials')) throw new Error('Storage is not available.')
+    return remove(keys)
+  }
+  const answer = await popup.chrome.runtime.sendMessage({ type: 'AURORA_RETRY_CAPTURE' })
+  assert.equal(answer.status, 401)
+  assert.equal(answer.credential, 'clipper')
+  assert.deepEqual(popup.chrome.storage.local.data.clipperCredentials, tokenless, 'storage failed: the refused pairing is still stored')
+  assert.equal(answer.pairedAgain, false)
+})
