@@ -38,6 +38,9 @@
   key.
 - A successful encrypted clip may briefly show as pending. It appears in Inbox
   after a trusted Aurora client unlocks and materializes the workspace.
+- An encrypted clip that could not be sent waits for **Retry pending capture**
+  for at most 7 days. After that the clipper removes it and says so once; clip
+  the page again. Disconnecting also clears waiting clips.
 
 ## A clip is not saved
 

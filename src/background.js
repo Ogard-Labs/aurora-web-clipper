@@ -2,14 +2,27 @@ import { DEFAULT_API_URL, listWorkspacesWithSession, normalizeApiUrl } from './a
 import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, retryPreparedCapture } from './capture.js'
 import { CLIP_PAGE_COMMAND, MENU_ITEMS, SUCCESS_BADGE_MS, badgeFor, requestFromMenu } from './menus.js'
 import { OAuthCancelledError, runOAuthSignIn } from './oauth.js'
+import { createClipperState } from './clipperState.js'
 
 // Every capture, from the popup, the right-click menu or the shortcut, runs
 // through clip() below and reports with report().
+
+// Waiting retries past their time limit are dropped whenever the worker
+// starts with the browser, after an install or update, before each clip, and
+// when the popup opens. Every change to them runs here, in this one worker,
+// so they can't race each other (clipperState.js).
+const retryState = () => createClipperState({ storage: chrome.storage.local })
+const expireRetries = () => retryState().dropExpiredCaptures()
+
+chrome.runtime.onStartup.addListener(() => {
+  void expireRetries().catch(() => {})
+})
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     for (const item of MENU_ITEMS) chrome.contextMenus.create(item)
   })
+  void expireRetries().catch(() => {})
 })
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
@@ -101,6 +114,7 @@ async function save(context, request, page, image = null) {
 }
 
 async function clip(request) {
+  await expireRetries().catch(() => {})
   const context = await loadContext()
   if (!context.workspaceId) throw new Error('Choose a workspace in the clipper first.')
   if (!context.authorization && !context.session) throw new Error(context.credentials ? 'Clipper authorization is stale. Pair this browser again in Aurora.' : 'Sign in to the clipper first.')
@@ -217,6 +231,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'AURORA_FIND_CLIP') {
     findClip(message.url).then((result) => sendResponse({ ok: true, ...result }), (error) => sendResponse(errorResponse(error)))
+    return true
+  }
+  // The popup asks when it opens and after each clip or retry: retries past
+  // their time limit are dropped, and it says how many, once.
+  if (message?.type === 'AURORA_EXPIRE_RETRIES') {
+    const state = retryState()
+    state.dropExpiredCaptures().then(() => state.takeDroppedCount())
+      .then((dropped) => sendResponse({ ok: true, dropped }), (error) => sendResponse(errorResponse(error)))
+    return true
+  }
+  if (message?.type === 'AURORA_DISCONNECT') {
+    retryState().disconnect().then((cleared) => sendResponse({ ok: true, cleared }), (error) => sendResponse(errorResponse(error)))
     return true
   }
   if (message?.type === 'AURORA_RETRY_CAPTURE') {

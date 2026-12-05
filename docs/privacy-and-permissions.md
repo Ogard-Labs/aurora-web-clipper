@@ -29,7 +29,10 @@ the active tab permission is granted.
 - `chrome.storage.local` stores the short-lived interactive session only while
   pairing, then stores scoped clipper credentials, authorization metadata, and
   encrypted retry envelopes. Retry payloads are encrypted with a browser-local
-  key; the extension does not persist capture plaintext.
+  key; the extension does not persist capture plaintext. A retry is removed
+  once it is sent, or after it has waited 7 days, whichever comes first; the
+  browser-local key is removed when no retry is left. The popup says how many
+  clips were removed because they waited too long, once.
 - The email and password entered during sign-in are sent to the configured API
   for authentication; they are not saved in extension storage.
 
@@ -73,8 +76,11 @@ terms apply to data sent there.
 
 - **Sign out** deletes the interactive Aurora session from
   `chrome.storage.local`; it does not revoke an existing scoped pairing.
-- **Disconnect** removes scoped clipper credentials and workspace authorizations
-  from this browser. An administrator can also revoke the clipper in Aurora.
+- **Disconnect** removes scoped clipper credentials, workspace authorizations,
+  every clip still waiting to be sent, and the browser-local key those clips
+  were encrypted with. It asks first and says how many waiting clips it will
+  clear; they are never sent. The interactive session, if any, stays. An
+  administrator can also revoke the clipper in Aurora.
 - **Uninstall** removes the extension and clears its `chrome.storage.local`
   data from that browser profile, including the session. Because connection
   settings use browser sync, they may already exist in another synced browser

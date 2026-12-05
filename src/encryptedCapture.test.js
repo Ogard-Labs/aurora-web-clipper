@@ -4,7 +4,7 @@ import { UNUSABLE_CAPTURE_KEY_MESSAGE, UnusableCaptureKeyError, encryptedCapture
 import { createClipperApi } from './clipperApi.js'
 import { openCaptureEnvelope, sealCapturePayload } from './captureEnvelope.js'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
-import { createClipperState } from './clipperState.js'
+import { RETRY_MAX_AGE_MS, createClipperState } from './clipperState.js'
 import { ml_kem768 } from './vendor/noble/post-quantum/ml-kem.js'
 
 // The clipper seals to both keys (envelope version 2) whenever the
@@ -499,4 +499,30 @@ test('a waiting version 1 retry for an older generation is left to the rotation 
   assert.deepEqual(api.captures.map((body) => [body.generation, body.envelopeVersion, body.envelope.version]), [[3, 1, 1], [4, 2, 2]])
   assert.deepEqual(api.captures[0].envelope, waiting.envelope)
   assert.deepEqual(await openSubmitted(api.captures[1]), vector.payload)
+})
+
+test('a retry past the time limit is dropped, not sent, and the one behind it inside the limit goes (AUR-218)', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(3)) } })
+  await olderBuildRetry(storage, 3, 'capture00000041')
+  const fresh = await olderBuildRetry(storage, 3, 'capture00000042')
+  const savedAt = Date.now()
+  storage.data.clipperRetryCaptures[0].savedAt = savedAt - RETRY_MAX_AGE_MS - 1
+  const api = stubClipperApi({ submits: ['stored'], currentKey: x25519Only(3) })
+
+  const result = await retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, now: () => savedAt })
+  assert.equal(result.captureId, fresh.context.captureId)
+  assert.deepEqual(api.captures.map((body) => body.captureId), [fresh.context.captureId])
+  assert.deepEqual(await createClipperState({ storage }).getPreparedCaptures(), [])
+  assert.equal(await createClipperState({ storage }).takeDroppedCount(), 1)
+})
+
+test('with only retries past the time limit, nothing is sent and nothing is left (AUR-218)', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(3)) } })
+  await olderBuildRetry(storage, 3)
+  const api = stubClipperApi({ submits: [], currentKey: x25519Only(3) })
+
+  assert.equal(await retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, now: () => Date.now() + RETRY_MAX_AGE_MS }), null)
+  assert.equal(api.captures.length, 0)
+  assert.equal('clipperRetryCaptures' in storage.data, false)
+  assert.equal('clipperRetryPayloadKey' in storage.data, false)
 })

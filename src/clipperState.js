@@ -5,6 +5,25 @@ const AUTHORIZATIONS_KEY = 'clipperAuthorizations'
 const SETTINGS_KEY = 'clipperSettings'
 const RETRY_KEY = 'clipperRetryCaptures'
 const RETRY_PAYLOAD_KEY = 'clipperRetryPayloadKey'
+const RETRY_DROPPED_KEY = 'clipperRetriesDropped'
+
+// A clip that could not be sent waits here, with what it needs to be sealed
+// again, for at most this long. AuroraCloud keeps a capture it has received for
+// 30 days (AURORA_E2EE_CLIPPER_RETENTION_DAYS), so a retry inside this limit
+// is still taken.
+export const RETRY_MAX_AGE_DAYS = 7
+export const RETRY_MAX_AGE_MS = RETRY_MAX_AGE_DAYS * 24 * 60 * 60 * 1000
+
+// Every change to the waiting retries runs one at a time in this context (the
+// background worker), so a retry being saved can't be lost to a clear or an
+// expiry that read the list before it, and the retry key is never removed
+// while a retry is being sealed with it.
+let retryQueue = Promise.resolve()
+function serially(run) {
+  const result = retryQueue.then(run)
+  retryQueue = result.catch(() => {})
+  return result
+}
 
 function b64encode(bytes) {
   let binary = ''
@@ -46,6 +65,12 @@ function validContext(value) {
   return item && typeof item.apiUrl === 'string' && typeof item.workspaceId === 'string' && typeof item.clientId === 'string' && typeof item.captureId === 'string' && Number.isSafeInteger(item.generation) && item.generation > 0
 }
 
+// A retry saved by a build from before the time limit has no savedAt; the
+// expiry stamps it when it first sees it.
+function validSavedAt(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
 function sanitize(value) {
   if (!record(value) || !validContext(value.context) || !validEnvelope(value.envelope)) return null
   return {
@@ -53,7 +78,19 @@ function sanitize(value) {
     envelope: storedEnvelope(value.envelope),
     receipt: typeof value.receipt === 'string' ? value.receipt : null,
     payloadCiphertext: typeof value.payloadCiphertext === 'string' ? value.payloadCiphertext : undefined,
+    savedAt: validSavedAt(value.savedAt),
   }
+}
+
+async function readRetries(storage) {
+  const current = await storage.get([RETRY_KEY])
+  return Array.isArray(current[RETRY_KEY]) ? current[RETRY_KEY].map(sanitize).filter(Boolean) : []
+}
+
+// With no retry left, the key their stored clips were encrypted with goes too.
+async function writeRetries(storage, retries) {
+  if (retries.length) await storage.set({ [RETRY_KEY]: retries })
+  else await storage.remove([RETRY_KEY, RETRY_PAYLOAD_KEY])
 }
 
 async function retryKey(storage) {
@@ -81,7 +118,7 @@ async function decryptRetry(storage, ciphertext, context) {
   return JSON.parse(new TextDecoder().decode(plaintext))
 }
 
-export function createClipperState({ storage }) {
+export function createClipperState({ storage, now = () => Date.now() }) {
   return {
     async completePairing(exchange) {
       if (!exchange?.authorization?.clientId || !exchange.authorization.workspaceId) throw new Error('CLIPPER_PAIRING_INVALID')
@@ -96,39 +133,96 @@ export function createClipperState({ storage }) {
     saveCredentials(credentials) {
       return storage.set({ [CREDENTIALS_KEY]: credentials })
     },
-    async savePreparedCapture({ context, envelope, receipt = null, plaintext }) {
-      if (!validContext(context) || !validEnvelope(envelope)) throw new Error('CLIPPER_CAPTURE_INVALID')
-      const current = await storage.get([RETRY_KEY])
-      const previous = Array.isArray(current[RETRY_KEY]) ? current[RETRY_KEY].map(sanitize).filter(Boolean) : []
-      const prepared = { context: { ...context }, envelope: storedEnvelope(envelope), receipt, ...(plaintext === undefined ? {} : { payloadCiphertext: await encryptRetry(storage, plaintext, context) }) }
-      // A capture saved again (sealed again after a rotation, or to both keys)
-      // keeps its place in the list; a new one goes to the back.
-      const index = previous.findIndex((item) => item.context.captureId === context.captureId)
-      const others = previous.filter((item) => item.context.captureId !== context.captureId)
-      const next = index === -1 ? [...others, prepared] : [...others.slice(0, index), prepared, ...others.slice(index)]
-      await storage.set({ [RETRY_KEY]: next.slice(-50) })
-      return prepared
+    // `savedAt` is the time a retry being sealed again was first saved, so it
+    // keeps its age even if the expiry dropped it while it was being resealed.
+    savePreparedCapture({ context, envelope, receipt = null, plaintext, savedAt: firstSavedAt = null }) {
+      if (!validContext(context) || !validEnvelope(envelope)) return Promise.reject(new Error('CLIPPER_CAPTURE_INVALID'))
+      return serially(async () => {
+        const previous = await readRetries(storage)
+        const index = previous.findIndex((item) => item.context.captureId === context.captureId)
+        // A capture saved again keeps the time it was first saved, so sealing
+        // it again never makes it wait longer than the limit.
+        const savedAt = previous[index]?.savedAt ?? validSavedAt(firstSavedAt) ?? now()
+        const prepared = { context: { ...context }, envelope: storedEnvelope(envelope), receipt, ...(plaintext === undefined ? {} : { payloadCiphertext: await encryptRetry(storage, plaintext, context) }), savedAt }
+        // A capture saved again (sealed again after a rotation, or to both keys)
+        // keeps its place in the list; a new one goes to the back.
+        const others = previous.filter((item) => item.context.captureId !== context.captureId)
+        const next = index === -1 ? [...others, prepared] : [...others.slice(0, index), prepared, ...others.slice(index)]
+        await writeRetries(storage, next.slice(-50))
+        return prepared
+      })
     },
     openPreparedPayload(prepared) {
       if (!prepared?.payloadCiphertext) throw new Error('CLIPPER_RETRY_PAYLOAD_UNAVAILABLE')
       return decryptRetry(storage, prepared.payloadCiphertext, prepared.context)
     },
-    async getPreparedCaptures() {
-      const current = await storage.get([RETRY_KEY])
-      return Array.isArray(current[RETRY_KEY]) ? current[RETRY_KEY].map(sanitize).filter(Boolean) : []
+    getPreparedCaptures() {
+      return readRetries(storage)
     },
-    async clearPreparedCapture(captureId) {
-      if (!captureId) return
-      const captures = await this.getPreparedCaptures()
-      await storage.set({ [RETRY_KEY]: captures.filter((item) => item.context.captureId !== captureId) })
+    clearPreparedCapture(captureId) {
+      if (!captureId) return Promise.resolve()
+      return serially(async () => {
+        const captures = await readRetries(storage)
+        await writeRetries(storage, captures.filter((item) => item.context.captureId !== captureId))
+      })
     },
     // Moves a waiting capture to the back of the list, so a retry that can't
     // go through yet doesn't hold up the captures behind it.
-    async deferPreparedCapture(captureId) {
-      const captures = await this.getPreparedCaptures()
-      const item = captures.find((candidate) => candidate.context.captureId === captureId)
-      if (!item) return
-      await storage.set({ [RETRY_KEY]: [...captures.filter((candidate) => candidate !== item), item] })
+    deferPreparedCapture(captureId) {
+      return serially(async () => {
+        const captures = await readRetries(storage)
+        const item = captures.find((candidate) => candidate.context.captureId === captureId)
+        if (!item) return
+        await writeRetries(storage, [...captures.filter((candidate) => candidate !== item), item])
+      })
+    },
+    // Drops every retry that has waited longer than RETRY_MAX_AGE_MS, with its
+    // stored clip, and the retry key once none is left. A retry without a
+    // savedAt (from an older build) or with one in the future (the clock went
+    // back) starts its wait now. Returns how many were dropped and adds them to
+    // the count the popup shows once (takeDroppedCount).
+    dropExpiredCaptures() {
+      return serially(async () => {
+        const current = await storage.get([RETRY_KEY])
+        if (!Array.isArray(current[RETRY_KEY])) {
+          // Nothing waits, so no stored clip needs the key either.
+          await storage.remove(RETRY_PAYLOAD_KEY)
+          return 0
+        }
+        const at = now()
+        const stored = await readRetries(storage)
+        const captures = stored.map((item) => (item.savedAt === null || item.savedAt > at ? { ...item, savedAt: at } : item))
+        const kept = captures.filter((item) => at - item.savedAt < RETRY_MAX_AGE_MS)
+        const dropped = captures.length - kept.length
+        const stamped = captures.some((item, index) => item !== stored[index])
+        if (dropped || stamped || kept.length !== current[RETRY_KEY].length) await writeRetries(storage, kept)
+        if (dropped) {
+          const counted = await storage.get({ [RETRY_DROPPED_KEY]: 0 })
+          const before = Number.isSafeInteger(counted[RETRY_DROPPED_KEY]) ? counted[RETRY_DROPPED_KEY] : 0
+          await storage.set({ [RETRY_DROPPED_KEY]: before + dropped })
+        }
+        return dropped
+      })
+    },
+    // How many retries expired since the popup last asked. Asking clears it,
+    // so the popup says it once.
+    takeDroppedCount() {
+      return serially(async () => {
+        const counted = await storage.get({ [RETRY_DROPPED_KEY]: 0 })
+        await storage.remove(RETRY_DROPPED_KEY)
+        return Number.isSafeInteger(counted[RETRY_DROPPED_KEY]) && counted[RETRY_DROPPED_KEY] > 0 ? counted[RETRY_DROPPED_KEY] : 0
+      })
+    },
+    // Disconnect: the scoped credentials, the workspace authorizations, every
+    // waiting retry with its stored clip, and the retry key. The account
+    // session and the connection settings stay. Returns how many retries were
+    // cleared.
+    disconnect() {
+      return serially(async () => {
+        const cleared = (await readRetries(storage)).length
+        await storage.remove([CREDENTIALS_KEY, AUTHORIZATIONS_KEY, RETRY_KEY, RETRY_PAYLOAD_KEY, RETRY_DROPPED_KEY])
+        return cleared
+      })
     },
   }
 }

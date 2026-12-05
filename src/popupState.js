@@ -1,3 +1,5 @@
+import { RETRY_MAX_AGE_DAYS } from './clipperState.js'
+
 export function derivePopupState({ session, scopedCredentials, pairing, authorization, busy = false }) {
   if (busy) return { kind: 'busy', encrypted: Boolean(authorization?.captureKey) }
   if (pairing) return { kind: 'approve', encrypted: false }
@@ -8,6 +10,30 @@ export function derivePopupState({ session, scopedCredentials, pairing, authoriz
 
 export function encryptedCaptureSuccessMessage() {
   return 'Encrypted clip queued. It will appear after Aurora unlocks this workspace.'
+}
+
+const clips = (count) => (count === 1 ? '1 clip' : `${count} clips`)
+
+// Said once, the first time the popup opens after waiting retries expired.
+export function expiredRetriesMessage(count, days = RETRY_MAX_AGE_DAYS) {
+  if (!Number.isSafeInteger(count) || count < 1) return ''
+  return `${clips(count)} that couldn't be sent waited more than ${days} days, so ${count === 1 ? 'it was' : 'they were'} removed from this browser.`
+}
+
+// Disconnect asks first, and says what happens to the clips waiting to be sent.
+export function disconnectConfirmMessage(waiting) {
+  const ask = 'Turn off encrypted capture in this browser?'
+  if (!Number.isSafeInteger(waiting) || waiting < 1) return `${ask} No clips are waiting to be sent.`
+  return `${ask} ${clips(waiting)} waiting to be sent will be cleared and never sent.`
+}
+
+export function disconnectActionLabel(waiting) {
+  return Number.isSafeInteger(waiting) && waiting > 0 ? 'Disconnect and clear' : 'Disconnect'
+}
+
+export function disconnectedMessage(cleared) {
+  if (!Number.isSafeInteger(cleared) || cleared < 1) return 'Encrypted capture is off in this browser.'
+  return `Encrypted capture is off in this browser. ${clips(cleared)} waiting to be sent ${cleared === 1 ? 'was' : 'were'} cleared.`
 }
 
 export function shouldStopPairingPoll(error, expiresAt, now = Date.now()) {

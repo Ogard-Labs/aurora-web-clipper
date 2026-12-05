@@ -118,6 +118,11 @@ example by an older clipper build, is re-encrypted to both keys before it is
 sent when the capture key it was sealed for has an ML-KEM-768 half; if that
 fails, it is sent as it was stored.
 
+A clip that could not be sent waits in this browser for at most 7 days. After
+that it is removed, together with its locally encrypted copy, and the popup
+says how many clips were removed the next time it opens. **Disconnect** asks
+first and says how many waiting clips it will clear.
+
 The `activeTab` and `scripting` permissions allow inspection only after you
 invoke the clipper on the active page. Some browser-managed pages, extension
 pages, and protected store pages cannot be captured.

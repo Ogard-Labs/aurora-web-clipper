@@ -447,14 +447,16 @@ async function withBothKeys({ storage, state, prepared }) {
     return prepared
   }
   try {
-    return await state.savePreparedCapture({ context: prepared.context, envelope, receipt: prepared.receipt, plaintext: payload })
+    return await state.savePreparedCapture({ context: prepared.context, envelope, receipt: prepared.receipt, plaintext: payload, savedAt: prepared.savedAt })
   } catch {
     return { ...prepared, envelope }
   }
 }
 
-export async function retryPreparedCapture({ storage, credentials, fetchImpl = fetch }) {
-  const state = createClipperState({ storage })
+export async function retryPreparedCapture({ storage, credentials, fetchImpl = fetch, now }) {
+  const state = createClipperState({ storage, now })
+  // A retry past the time limit is dropped, not sent (clipperState.js).
+  await state.dropExpiredCaptures()
   const [prepared] = await state.getPreparedCaptures()
   if (!prepared) return null
   const { workspaceId, captureId } = prepared.context
@@ -487,7 +489,7 @@ export async function retryPreparedCapture({ storage, credentials, fetchImpl = f
     const envelope = await deferringIfFails(() => sealToCaptureKey(payload, authorization.captureKey, context))
     // Not saved (storage full): sent anyway. The stored copy for the old key
     // stays until a send succeeds, and a resend is answered as a replay.
-    const resealed = await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload })
+    const resealed = await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload, savedAt: prepared.savedAt })
       .catch(() => ({ ...prepared, context, envelope }))
     await send(resealed)
   }
