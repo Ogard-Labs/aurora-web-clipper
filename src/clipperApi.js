@@ -15,8 +15,14 @@ export class ClipperApiError extends Error {
   }
 }
 
-function madeWith(credential, error) {
-  if (error instanceof ClipperApiError && error.credential === null) error.credential = credential
+// For a refused capture token, the error also keeps (not enumerable, so it is
+// never sent or stored with the error) the refresh token of the credentials it
+// was made with. The worker then ends that pairing only, not one that replaced
+// it while the request was out (endPairingIfRefused in background.js).
+function madeWith(credential, error, used = null) {
+  if (!(error instanceof ClipperApiError)) return error
+  if (error.credential === null) error.credential = credential
+  if (credential === 'clipper' && typeof used?.refreshToken === 'string' && !('refreshTokenUsed' in error)) Object.defineProperty(error, 'refreshTokenUsed', { value: used.refreshToken, enumerable: false })
   return error
 }
 
@@ -29,6 +35,25 @@ function madeWith(credential, error) {
 const clipperRefreshesInFlight = new Map()
 const rotatedClipperTokens = new Map()
 const ROTATED_TOKENS_MEMORY_MS = 10 * 60 * 1000
+
+// The replacing tokens are kept no longer than needed: an entry past the limit
+// goes the next time the memory is used, and all of it when the pairing ends.
+function rememberRotated(key, tokens) {
+  const at = Date.now()
+  for (const [each, entry] of rotatedClipperTokens) if (at - entry.at >= ROTATED_TOKENS_MEMORY_MS) rotatedClipperTokens.delete(each)
+  rotatedClipperTokens.set(key, { tokens, at })
+}
+
+function rotatedFor(key) {
+  const entry = rotatedClipperTokens.get(key)
+  if (entry && Date.now() - entry.at < ROTATED_TOKENS_MEMORY_MS) return entry.tokens
+  rotatedClipperTokens.delete(key)
+  return null
+}
+
+export function forgetClipperTokens() {
+  rotatedClipperTokens.clear()
+}
 
 export function normalizeClipperApiUrl(value) {
   const normalized = String(value || '').trim().replace(/\/+$/, '')
@@ -64,8 +89,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
   async function refreshClipperCredential() {
     if (!currentCredentials?.refreshToken) throw new ClipperApiError('Clipper authorization is unavailable.', 401, {}, 'clipper')
     const key = `${normalizedApiUrl} ${currentCredentials.refreshToken}`
-    const rotated = rotatedClipperTokens.get(key)
-    let tokens = rotated && Date.now() - rotated.at < ROTATED_TOKENS_MEMORY_MS ? rotated.tokens : null
+    let tokens = rotatedFor(key)
     if (!tokens) {
       let pending = clipperRefreshesInFlight.get(key)
       if (!pending) {
@@ -73,7 +97,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
           .then((response) => {
             if (typeof response.accessToken !== 'string' || typeof response.refreshToken !== 'string') throw new ClipperApiError('AuroraCloud returned invalid clipper credentials.', 500, response, 'clipper')
             const next = { accessToken: response.accessToken, refreshToken: response.refreshToken }
-            rotatedClipperTokens.set(key, { tokens: next, at: Date.now() })
+            rememberRotated(key, next)
             return next
           })
           .finally(() => clipperRefreshesInFlight.delete(key))
@@ -91,7 +115,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
     try {
       return await scopedOnce(run)
     } catch (error) {
-      throw madeWith('clipper', error)
+      throw madeWith('clipper', error, currentCredentials)
     }
   }
 
@@ -102,7 +126,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
     } catch (error) {
       if (!(error instanceof ClipperApiError)) throw error
       if (error.status === 403) {
-        await onAuthorizationStale?.(error)
+        await onAuthorizationStale?.(madeWith('clipper', error, currentCredentials))
         throw error
       }
       if (error.status !== 401) throw error
@@ -110,7 +134,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
         const next = await refreshClipperCredential()
         return await run(next.accessToken)
       } catch (retryError) {
-        if (retryError instanceof ClipperApiError && (retryError.status === 401 || retryError.status === 403)) await onAuthorizationStale?.(retryError)
+        if (retryError instanceof ClipperApiError && (retryError.status === 401 || retryError.status === 403)) await onAuthorizationStale?.(madeWith('clipper', retryError, currentCredentials))
         throw retryError
       }
     }

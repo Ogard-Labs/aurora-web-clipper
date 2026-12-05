@@ -42,6 +42,10 @@
   signed in to the clipper, that sign-in stays: select **Pair again**.
   Otherwise sign in and select **Enable encrypted capture**. Approve the new
   code in Aurora, then select **Retry pending capture** if a clip is waiting.
+- If the clipper says encrypted capture is paired with another API URL, the API
+  URL in Connection settings was changed after pairing. The clipper sends its
+  capture token only to the server it was paired with: set that URL again, or
+  disconnect and pair with the new server.
 - A successful encrypted clip may briefly show as pending. It appears in Inbox
   after a trusted Aurora client unlocks and materializes the workspace.
 

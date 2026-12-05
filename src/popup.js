@@ -190,8 +190,12 @@ async function startPairing(api, input) {
 
 async function handlePair() {
   if (pendingPairing) return
-  try { setBusy(true); const settings = await readSettings(true); if (!currentSession?.accessToken) throw new Error('Sign in before pairing this clipper.'); const saved = (await chrome.storage.local.get({ clipperSettings: {} })).clipperSettings || {}; const device = { deviceId: saved.deviceId || `clipper_${generateId()}`, deviceLabel: saved.deviceLabel || 'Aurora Web Clipper' }; const exchangeSecret = randomSecret(); const api = createClipperApi({ apiUrl: settings.apiUrl }); const pairing = await startPairing(api, { ...device, ...settings, exchangeSecret }); pendingPairing = { ...pairing, ...settings, ...device, exchangeSecret }; await chrome.storage.local.set({ pendingClipperPairing: pendingPairing, clipperSettings: { ...saved, ...device, apiUrl: settings.apiUrl } }); setPairingStatus('Approve this browser in Aurora. Recovery phrases never enter the extension.'); render(); void pollPairing() } catch (error) { setPairingStatus(error.message || String(error), 'error') } finally { setBusy(false) }
+  try { setBusy(true); const settings = await readSettings(true); if (!currentSession?.accessToken) throw new Error('Sign in before pairing this clipper.'); const saved = (await chrome.storage.local.get({ clipperSettings: {} })).clipperSettings || {}; const device = { deviceId: saved.deviceId || `clipper_${generateId()}`, deviceLabel: saved.deviceLabel || 'Aurora Web Clipper' }; const exchangeSecret = randomSecret(); const api = createClipperApi({ apiUrl: settings.apiUrl }); const pairing = await startPairing(api, { ...device, ...settings, exchangeSecret }); pendingPairing = { ...pairing, ...settings, ...device, exchangeSecret }; await chrome.storage.local.set({ pendingClipperPairing: pendingPairing, clipperSettings: { ...saved, ...device, apiUrl: settings.apiUrl } }); setPairingStatus('Approve this browser in Aurora. Recovery phrases never enter the extension.'); render(); void pollPairing() } catch (error) { showPairingError(error) } finally { setBusy(false) }
 }
+
+// The pairing status line sits with the pairing code, which shows only while a
+// pairing waits; a start that failed says why in the main status line.
+function showPairingError(error) { const message = error.message || String(error); if (pendingPairing) setPairingStatus(message, 'error'); else setStatus(message, 'error') }
 
 async function pollPairing() {
   if (!pendingPairing || pairingTimer) return

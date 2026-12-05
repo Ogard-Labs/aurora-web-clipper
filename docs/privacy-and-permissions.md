@@ -26,9 +26,11 @@ the active tab permission is granted.
 
 - `chrome.storage.sync` stores the API URL and Workspace ID so those connection
   settings can follow the browser profile where extension sync is enabled.
-- `chrome.storage.local` stores the short-lived interactive session only while
-  pairing, then stores scoped clipper credentials, authorization metadata, and
-  encrypted retry envelopes. Retry payloads are encrypted with a browser-local
+- `chrome.storage.local` stores the interactive session while you are signed in
+  to the clipper (completing a pairing removes it), and the scoped clipper
+  credentials, authorization metadata, and encrypted retry envelopes of
+  encrypted capture. The capture token is sent only to the AuroraCloud this
+  browser was paired with, even if the API URL in Connection settings changes. Retry payloads are encrypted with a browser-local
   key; the extension does not persist capture plaintext.
 - The email and password entered during sign-in are sent to the configured API
   for authentication; they are not saved in extension storage.
@@ -73,11 +75,12 @@ terms apply to data sent there.
 
 - **Sign out** deletes the interactive Aurora session from
   `chrome.storage.local`; it does not revoke an existing scoped pairing.
-- When AuroraCloud refuses the clipper's own capture token (and its refresh),
-  the clipper removes its scoped credentials and workspace authorizations from
-  this browser and offers to pair again. The interactive Aurora session, if
-  there is one, stays. Only a refused account session signs the clipper out of
-  Aurora.
+- When AuroraCloud refuses the clipper's own capture token, and refreshing it
+  fails or isn't possible, the clipper removes its scoped credentials and
+  workspace authorizations from this browser and offers to pair again. A
+  refused capture token never signs the clipper out of Aurora; a refused
+  account session does. The interactive Aurora session, if there is one,
+  stays.
 - **Disconnect** removes scoped clipper credentials and workspace authorizations
   from this browser. An administrator can also revoke the clipper in Aurora.
 - **Uninstall** removes the extension and clears its `chrome.storage.local`

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { UNUSABLE_CAPTURE_KEY_MESSAGE, UnusableCaptureKeyError, encryptedCapture, retryPreparedCapture } from './capture.js'
-import { createClipperApi } from './clipperApi.js'
+import { createClipperApi, forgetClipperTokens } from './clipperApi.js'
 import { openCaptureEnvelope, sealCapturePayload } from './captureEnvelope.js'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
 import { createClipperState } from './clipperState.js'
@@ -579,4 +579,108 @@ test('a retry saved under another pairing is not sent with this pairing\'s token
     assert.deepEqual(api.captures, [], label)
     assert.deepEqual((await state.getPreparedCaptures()).map((item) => item.context.captureId), ['capture00000062', 'capture00000061'], label)
   }
+})
+
+// One AuroraCloud's token endpoint: a refresh with anything but the newest
+// refresh token is refused (no grace), and only the newest access token is
+// taken. `failFirst` makes the first refresh fail with that status.
+function tokenServer(base, refreshToken, { failFirst = null } = {}) {
+  const calls = { refreshes: 0 }
+  let current = { accessToken: null, refreshToken }
+  const fetchImpl = async (url, init = {}) => {
+    assert.ok(url.startsWith(base), `${url} went to ${base}`)
+    if (url.endsWith('/api/clipper/token/refresh')) {
+      calls.refreshes += 1
+      if (failFirst && calls.refreshes === 1) return jsonResponse(failFirst, { error: 'Try again later.' })
+      if (JSON.parse(init.body).refreshToken !== current.refreshToken) return jsonResponse(401, { error: 'Invalid clipper refresh token.' })
+      current = { accessToken: `aur_clip_a_${refreshToken}_${calls.refreshes}`, refreshToken: `${refreshToken}_${calls.refreshes}` }
+      return jsonResponse(200, current)
+    }
+    if (url.endsWith('/api/clipper/authorizations')) {
+      return new Headers(init.headers).get('Authorization') === `Bearer ${current.accessToken}` ? jsonResponse(200, { authorizations: [] }) : jsonResponse(401, { error: 'Invalid clipper access token.' })
+    }
+    throw new Error(`Unexpected fetch call to ${url}`)
+  }
+  return { fetchImpl, calls }
+}
+
+const holding = (refreshToken) => ({ clientId: credentials.clientId, accessToken: 'aur_clip_a_expired', refreshToken })
+
+test('tokens one AuroraCloud handed out are never used for another, even for the same refresh token (AUR-219)', async () => {
+  const first = tokenServer(apiUrl, 'aur_clip_r_twoapis')
+  const second = tokenServer('https://api.second.example', 'aur_clip_r_twoapis')
+  await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_twoapis'), fetchImpl: first.fetchImpl }).listClipperAuthorizations()
+  await createClipperApi({ apiUrl: 'https://api.second.example', credentials: holding('aur_clip_r_twoapis'), fetchImpl: second.fetchImpl }).listClipperAuthorizations()
+  assert.equal(first.calls.refreshes, 1)
+  assert.equal(second.calls.refreshes, 1, 'its own refresh, at its own server')
+})
+
+test('the replacing tokens are remembered for 10 minutes only (AUR-219)', async () => {
+  const server = tokenServer(apiUrl, 'aur_clip_r_tenminutes')
+  await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_tenminutes'), fetchImpl: server.fetchImpl }).listClipperAuthorizations()
+  const realNow = Date.now
+  Date.now = () => realNow() + 10 * 60 * 1000 + 1
+  try {
+    // A clip still holding the old token after that asks AuroraCloud, which refuses it.
+    await assert.rejects(createClipperApi({ apiUrl, credentials: holding('aur_clip_r_tenminutes'), fetchImpl: server.fetchImpl }).listClipperAuthorizations(), (error) => error.status === 401)
+  } finally {
+    Date.now = realNow
+  }
+  assert.equal(server.calls.refreshes, 2)
+})
+
+test('after a refresh fails, the next clip asks again instead of getting the same failure (AUR-219)', async () => {
+  const server = tokenServer(apiUrl, 'aur_clip_r_failsonce', { failFirst: 503 })
+  await assert.rejects(createClipperApi({ apiUrl, credentials: holding('aur_clip_r_failsonce'), fetchImpl: server.fetchImpl }).listClipperAuthorizations(), (error) => error.status === 503)
+  await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_failsonce'), fetchImpl: server.fetchImpl }).listClipperAuthorizations()
+  assert.equal(server.calls.refreshes, 2)
+})
+
+test('when a pairing ends, the replaced tokens it remembered are forgotten (AUR-219)', async () => {
+  const server = tokenServer(apiUrl, 'aur_clip_r_forgotten')
+  await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_forgotten'), fetchImpl: server.fetchImpl }).listClipperAuthorizations()
+  forgetClipperTokens()
+  await assert.rejects(createClipperApi({ apiUrl, credentials: holding('aur_clip_r_forgotten'), fetchImpl: server.fetchImpl }).listClipperAuthorizations(), (error) => error.status === 401)
+  assert.equal(server.calls.refreshes, 2)
+})
+
+test('a capture refused again after a good refresh says clipper, and which tokens it was made with, kept out of the error\'s fields (AUR-219)', async () => {
+  const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_resendrefused') })
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/api/clipper/token/refresh')) return jsonResponse(200, { accessToken: 'aur_clip_a_resend', refreshToken: 'aur_clip_r_resendrefused_1' })
+    if (url.endsWith('/captures')) return jsonResponse(401, { error: 'Invalid clipper access token.' })
+    throw new Error(`Unexpected fetch call to ${url}`)
+  }
+  const error = await encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_resendrefused'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }).catch((caught) => caught)
+  assert.equal(error.status, 401)
+  assert.equal(error.credential, 'clipper')
+  assert.equal(error.refreshTokenUsed, 'aur_clip_r_resendrefused_1')
+  assert.equal(Object.keys(error).includes('refreshTokenUsed'), false)
+  assert.equal(JSON.stringify({ ...error }).includes('aur_clip_r_'), false)
+})
+
+test('a refused capture token leaves a pairing that replaced it while the request was out (AUR-219)', async () => {
+  const fresh = { clientId: credentials.clientId, accessToken: 'aur_clip_a_fresh', refreshToken: 'aur_clip_r_fresh' }
+  const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_replaced'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/captures')) {
+      // This browser is paired again while the clip is out.
+      await storage.set({ clipperCredentials: fresh })
+      return jsonResponse(401, { error: 'Invalid clipper access token.' })
+    }
+    if (url.endsWith('/api/clipper/token/refresh')) return jsonResponse(401, { error: 'Invalid clipper refresh token.' })
+    throw new Error(`Unexpected fetch call to ${url}`)
+  }
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_replaced'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.status === 401)
+  assert.deepEqual(storage.data.clipperCredentials, fresh)
+  assert.deepEqual(Object.keys(storage.data.clipperAuthorizations), [workspaceId])
+})
+
+test('a new encrypted clip sends nothing to an API URL other than the one this browser was paired with (AUR-219)', async () => {
+  const storage = memoryStorage({ clipperCredentials: credentials, clipperSettings: { apiUrl: 'https://api.paired.example' } })
+  const requests = []
+  const fetchImpl = async (url) => { requests.push(url); throw new Error(`Unexpected fetch call to ${url}`) }
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.code === 'PAIRED_WITH_OTHER_API' && error.message.includes('https://api.paired.example'))
+  assert.deepEqual(requests, [])
+  assert.ok(storage.data.clipperCredentials, 'the pairing stays')
 })

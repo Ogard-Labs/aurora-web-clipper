@@ -1,7 +1,8 @@
 import { DEFAULT_API_URL, listWorkspacesWithSession, normalizeApiUrl } from './auth.js'
-import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, retryPreparedCapture } from './capture.js'
+import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, refusedPairingStillStored, retryPreparedCapture } from './capture.js'
 import { CLIP_PAGE_COMMAND, MENU_ITEMS, SUCCESS_BADGE_MS, badgeFor, requestFromMenu } from './menus.js'
 import { OAuthCancelledError, runOAuthSignIn } from './oauth.js'
+import { forgetClipperTokens } from './clipperApi.js'
 import { capturePairingRefused } from './popupState.js'
 
 // Every capture, from the popup, the right-click menu or the shortcut, runs
@@ -31,10 +32,18 @@ function errorResponse(error) {
 
 // AuroraCloud refused the clipper's own capture token, and its refresh, so
 // the pairing has ended: its credentials and every workspace authorization
-// made under them go. The account session stays.
+// made under them go, with the replaced tokens kept in memory. The account
+// session stays. A pairing that replaced the refused one while the request
+// was out (paired again) stays too.
 async function endPairingIfRefused(error) {
   if (!capturePairingRefused(error)) return
-  await chrome.storage.local.remove(['clipperCredentials', 'clipperAuthorizations']).catch(() => {})
+  try {
+    if (!(await refusedPairingStillStored(chrome.storage.local, error))) return
+    forgetClipperTokens()
+    await chrome.storage.local.remove(['clipperCredentials', 'clipperAuthorizations'])
+  } catch {
+    // Storage failed; the next request is refused the same way.
+  }
 }
 
 async function activeTab() {
@@ -216,6 +225,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void finishCrop(message, sender)
     return false
   }
+  // Everything else comes from the popup. The crop overlay above is the only
+  // script the clipper puts into a page that sends messages, and a page's tab
+  // may not ask the worker to clip, retry, or use the account session.
+  if (sender.tab !== undefined) return false
   if (message?.type === 'AURORA_CAPTURE_ACTIVE_TAB') {
     activeTab().then((tab) => readTab(tab.id, 0)).then((page) => sendResponse({ ok: true, page }), (error) => sendResponse(errorResponse(error)))
     return true
@@ -249,8 +262,8 @@ let oauthSignInRunning = false
 // The sign-in runs here, not in the popup: Chrome closes the popup as soon as
 // the provider window takes focus. The popup reads the stored session when it
 // opens again.
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type !== 'AURORA_OAUTH_SIGN_IN') return false
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== 'AURORA_OAUTH_SIGN_IN' || sender.id !== chrome.runtime.id || sender.tab !== undefined) return false
   if (oauthSignInRunning) {
     sendResponse({ ok: false, error: 'A sign-in window is already open.' })
     return false

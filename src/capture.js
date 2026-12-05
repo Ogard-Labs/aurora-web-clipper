@@ -347,6 +347,14 @@ async function refreshAuthorization({ api, storage, workspaceId }) {
   return next
 }
 
+// Whether the pairing a refused request was made with is still the stored one.
+// If this browser was paired again while the request was out, the new
+// pairing's tokens differ and it stays (see refreshTokenUsed in clipperApi.js).
+export async function refusedPairingStillStored(storage, error) {
+  const { clipperCredentials } = await storage.get({ clipperCredentials: null })
+  return !(error?.refreshTokenUsed && clipperCredentials?.refreshToken && clipperCredentials.refreshToken !== error.refreshTokenUsed)
+}
+
 function scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl }) {
   const state = createClipperState({ storage })
   const api = createClipperApi({
@@ -354,7 +362,8 @@ function scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl }) {
     credentials,
     fetchImpl,
     onCredentials: (next) => state.saveCredentials(next),
-    onAuthorizationStale: async () => {
+    onAuthorizationStale: async (error) => {
+      if (!(await refusedPairingStillStored(storage, error))) return
       const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
       delete clipperAuthorizations[workspaceId]
       await storage.remove('clipperCredentials')
@@ -378,6 +387,13 @@ async function sealToCaptureKey(payload, captureKey, context) {
 
 export async function encryptedCapture({ storage, apiUrl, credentials, authorization, workspaceId, mode, page, note = '', tags = [], fetchImpl = fetch }) {
   if (IMAGE_MODES.has(mode)) throw new CaptureBlockedError("Screenshots aren't available for encrypted workspaces yet.", 'IMAGE_ENCRYPTED')
+  // The capture token goes only to the AuroraCloud this browser was paired
+  // with, never to another API URL set in Connection settings since; that
+  // server's refusal would also end a pairing that is still good.
+  const { clipperSettings } = await storage.get({ clipperSettings: null })
+  if (clipperSettings?.apiUrl && !sameApi(clipperSettings.apiUrl, apiUrl)) {
+    throw new CaptureBlockedError(`Encrypted capture in this browser is paired with ${clipperSettings.apiUrl}. Set that API URL again in Connection settings to clip into this workspace.`, 'PAIRED_WITH_OTHER_API')
+  }
   const captureId = generateId()
   const payload = { version: 1, captureId, objectId: generateId(), objectType: objectTypeFor(mode), title: clipTitle(mode, page), sourceUrl: page.url, description: page.description || null, inbox: true, content: clipContent({ mode, page, note }), capturedAt: new Date().toISOString() }
   let context = { workspaceId, captureId, clientId: credentials.clientId, generation: authorization.captureKey.generation }

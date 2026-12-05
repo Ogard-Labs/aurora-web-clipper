@@ -4,7 +4,35 @@
 // to the worker's listeners, so a test can click the popup's buttons and see
 // what both do. Each call loads fresh copies of the two.
 
+import { readFileSync } from 'node:fs'
+
 let loads = 0
+
+// The popup's elements as popup.html nests them: which start hidden, and the
+// elements with an id that enclose each one. A test then asks whether an
+// element is on screen (`visible`), not only whether it is hidden itself.
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr'])
+function popupLayout(html) {
+  const hiddenAtStart = new Set()
+  const enclosing = new Map()
+  const open = []
+  for (const [, closing, tag, attributes] of html.matchAll(/<(\/?)([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g)) {
+    const name = tag.toLowerCase()
+    if (closing) {
+      const at = open.findLastIndex((item) => item.name === name)
+      if (at !== -1) open.length = at
+      continue
+    }
+    const id = /\sid="([^"]+)"/.exec(attributes)?.[1] ?? null
+    if (id) {
+      enclosing.set(id, open.map((item) => item.id).filter(Boolean))
+      if ((/\sclass="([^"]*)"/.exec(attributes)?.[1] ?? '').split(/\s+/).includes('hidden')) hiddenAtStart.add(id)
+    }
+    if (!VOID_TAGS.has(name) && !attributes.trimEnd().endsWith('/')) open.push({ name, id })
+  }
+  return { hiddenAtStart, enclosing }
+}
+const POPUP = popupLayout(readFileSync(new URL('./popup.html', import.meta.url), 'utf8'))
 
 class FakeElement {
   constructor(id = '', tagName = 'div') {
@@ -82,8 +110,13 @@ export async function until(check, { timeoutMs = 10_000 } = {}) {
   await settle()
 }
 
-function storageArea(initial = {}) {
+// Like Chrome, a write that changes a value tells every
+// chrome.storage.onChanged listener, a moment later.
+function storageArea(initial, areaName, onChanged) {
   const data = structuredClone(initial)
+  const announce = (changes) => {
+    if (Object.keys(changes).length) queueMicrotask(() => { for (const listener of onChanged.listeners) listener(changes, areaName) })
+  }
   return {
     data,
     async get(keys) {
@@ -93,10 +126,20 @@ function storageArea(initial = {}) {
       return Object.fromEntries(Object.entries(keys).map(([key, fallback]) => [key, key in data ? structuredClone(data[key]) : fallback]))
     },
     async set(values) {
-      Object.assign(data, structuredClone(values))
+      const changes = {}
+      for (const [key, value] of Object.entries(structuredClone(values))) {
+        if (JSON.stringify(data[key]) !== JSON.stringify(value)) changes[key] = { oldValue: structuredClone(data[key]), newValue: structuredClone(value) }
+        data[key] = value
+      }
+      announce(changes)
     },
     async remove(keys) {
-      for (const key of [keys].flat()) delete data[key]
+      const changes = {}
+      for (const key of [keys].flat()) {
+        if (key in data) changes[key] = { oldValue: structuredClone(data[key]) }
+        delete data[key]
+      }
+      announce(changes)
     },
   }
 }
@@ -105,9 +148,6 @@ const event = () => {
   const listeners = []
   return { listeners, addListener: (listener) => listeners.push(listener) }
 }
-
-// Elements the popup starts with hidden in popup.html.
-const HIDDEN_AT_START = new Set(['statusAction', 'retryCapture', 'retryNotice', 'duplicate', 'signOutReady', 'mfaPanel', 'accountBar', 'pairCard', 'captureCard', 'stateApprove', 'workspaceHint', 'oauthProviders'])
 
 export const TEST_PAGE = { title: 'Example page', url: 'https://example.com/article', selection: '', selectionNodes: [], description: 'An example', linkText: '' }
 
@@ -120,7 +160,7 @@ export async function loadExtension({ local = {}, sync = {}, session = {}, fetch
   const element = (id) => {
     if (!elements.has(id)) {
       const item = new FakeElement(id, id === 'workspaceSelect' ? 'select' : 'div')
-      if (HIDDEN_AT_START.has(id)) item.classList.add('hidden')
+      if (POPUP.hiddenAtStart.has(id)) item.classList.add('hidden')
       elements.set(id, item)
     }
     return elements.get(id)
@@ -134,6 +174,7 @@ export async function loadExtension({ local = {}, sync = {}, session = {}, fetch
   const requests = []
   const onRuntimeMessage = event()
   const runtimeId = 'aknfkfnafcppbgknjbibgpcgfhlpgcme'
+  const onStorageChanged = event()
 
   // The worker's onMessage listeners, called as Chrome calls them.
   const toWorker = (message) => new Promise((resolve) => {
@@ -159,10 +200,10 @@ export async function loadExtension({ local = {}, sync = {}, session = {}, fetch
       onStartup: event(),
     },
     storage: {
-      local: storageArea(local),
-      sync: storageArea(sync),
-      session: storageArea(session),
-      onChanged: event(),
+      local: storageArea(local, 'local', onStorageChanged),
+      sync: storageArea(sync, 'sync', onStorageChanged),
+      session: storageArea(session, 'session', onStorageChanged),
+      onChanged: onStorageChanged,
     },
     tabs: {
       async query() { return [{ id: 7, windowId: 1 }] },
@@ -213,6 +254,8 @@ export async function loadExtension({ local = {}, sync = {}, session = {}, fetch
     messages,
     requests,
     element,
+    // On screen: neither the element nor any element popup.html puts it in is hidden.
+    visible: (id) => [id, ...(POPUP.enclosing.get(id) ?? [])].every((each) => !element(each).hidden),
     clipButton: (mode) => clipButtons.find((button) => button.dataset.mode === mode),
     statusText: () => element('status').textContent,
   }
