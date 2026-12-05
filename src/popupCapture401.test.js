@@ -5,8 +5,10 @@ import { createClipperApi, forgetClipperTokens, rememberedClipperTokenCount, res
 import { jsonResponse, loadExtension, settle, until } from './popupHarness.js'
 import { pairedAgainMessage, pairingEndedMessage } from './popupState.js'
 
-// The worker's token memory lives in clipperApi.js for the whole file; each
-// test starts with nothing remembered and no pairing ended.
+// The worker's token memory lives in clipperApi.js for the whole file, and
+// the tests share refresh tokens such as aur_clip_r_test: a pairing one test
+// ends would be ended for the next. Each starts with nothing remembered and
+// no pairing ended.
 beforeEach(() => resetClipperTokenMemory())
 
 // A 401 for the clipper's own capture token ends only its pairing and offers

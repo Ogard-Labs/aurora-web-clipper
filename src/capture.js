@@ -367,10 +367,12 @@ function scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl }) {
     onCredentials: (next) => state.saveCredentials(next),
     onAuthorizationStale: async (error) => {
       if (!(await refusedPairingStillStored(storage, error))) return
-      forgetClipperTokens(error?.refreshTokenUsed ?? null)
       const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
       delete clipperAuthorizations[workspaceId]
       await storage.remove('clipperCredentials')
+      // Only once it is gone: if storage failed, the next request is refused
+      // the same way and the cleanup runs again.
+      forgetClipperTokens(error?.refreshTokenUsed ?? null, { refused: true })
       await storage.set({ clipperAuthorizations })
     },
   })

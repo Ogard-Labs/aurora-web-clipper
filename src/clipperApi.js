@@ -36,15 +36,16 @@ const clipperRefreshesInFlight = new Map()
 const rotatedClipperTokens = new Map()
 const ROTATED_TOKENS_MEMORY_MS = 10 * 60 * 1000
 // The refresh tokens of pairings that ended, for as long as replaced tokens
-// are kept. A request that read the pairing before it ended still holds its
-// tokens; its refresh, out then or started after, puts nothing back.
+// are kept, and whether AuroraCloud refused them. A request that read the
+// pairing before it ended still holds its tokens: it doesn't refresh them,
+// and a refresh that was already out puts nothing back.
 const endedRefreshTokens = new Map()
 
 // Both are kept no longer than needed: an entry past the limit goes the next
 // time the memory is used, and every replaced token when a pairing ends.
 function pruneClipperTokens(at) {
   for (const [each, entry] of rotatedClipperTokens) if (at - entry.at >= ROTATED_TOKENS_MEMORY_MS) rotatedClipperTokens.delete(each)
-  for (const [token, endedAt] of endedRefreshTokens) if (at - endedAt >= ROTATED_TOKENS_MEMORY_MS) endedRefreshTokens.delete(token)
+  for (const [token, ended] of endedRefreshTokens) if (at - ended.at >= ROTATED_TOKENS_MEMORY_MS) endedRefreshTokens.delete(token)
 }
 
 function rememberRotated(key, tokens) {
@@ -53,11 +54,19 @@ function rememberRotated(key, tokens) {
   rotatedClipperTokens.set(key, { tokens, at })
 }
 
-function pairingEnded(refreshToken) {
-  const endedAt = endedRefreshTokens.get(refreshToken)
-  if (endedAt !== undefined && Date.now() - endedAt < ROTATED_TOKENS_MEMORY_MS) return true
+function endedPairing(refreshToken) {
+  const ended = endedRefreshTokens.get(refreshToken)
+  if (ended && Date.now() - ended.at < ROTATED_TOKENS_MEMORY_MS) return ended
   endedRefreshTokens.delete(refreshToken)
-  return false
+  return null
+}
+
+// A request of a pairing that ended stops as the pairing ended: refused by
+// AuroraCloud (a capture-token 401, so the popup offers to pair again), or
+// turned off in this browser.
+function endedPairingError(ended, refreshToken) {
+  if (!ended.refused) return new ClipperPairingEndedError()
+  return madeWith('clipper', new ClipperApiError('Clipper authorization is no longer accepted.', 401, {}, 'clipper'), { refreshToken })
 }
 
 function rotatedFor(key) {
@@ -67,12 +76,14 @@ function rotatedFor(key) {
   return null
 }
 
-// `endedRefreshToken` is the refresh token stored for the pairing that ended.
-export function forgetClipperTokens(endedRefreshToken = null) {
+// `endedRefreshToken` is the refresh token stored for the pairing that ended;
+// `refused` says AuroraCloud refused it. Once said, that stays: the storage
+// listener, which can't tell why a pairing was removed, doesn't undo it.
+export function forgetClipperTokens(endedRefreshToken = null, { refused = false } = {}) {
   rotatedClipperTokens.clear()
   const at = Date.now()
   pruneClipperTokens(at)
-  if (typeof endedRefreshToken === 'string') endedRefreshTokens.set(endedRefreshToken, at)
+  if (typeof endedRefreshToken === 'string') endedRefreshTokens.set(endedRefreshToken, { at, refused: refused || Boolean(endedRefreshTokens.get(endedRefreshToken)?.refused) })
 }
 
 // The same message and code as ClipperDisconnectedError, which #25 adds to
@@ -138,7 +149,8 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
     if (!currentCredentials?.refreshToken) throw new ClipperApiError('Clipper authorization is unavailable.', 401, {}, 'clipper')
     const replacing = currentCredentials.refreshToken
     // A pairing that has ended is not refreshed at all.
-    if (pairingEnded(replacing)) throw new ClipperPairingEndedError()
+    const endedBefore = endedPairing(replacing)
+    if (endedBefore) throw endedPairingError(endedBefore, replacing)
     const key = `${normalizedApiUrl} ${replacing}`
     let tokens = rotatedFor(key)
     if (!tokens) {
@@ -148,7 +160,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
           .then((response) => {
             if (typeof response.accessToken !== 'string' || typeof response.refreshToken !== 'string') throw new ClipperApiError('AuroraCloud returned invalid clipper credentials.', 500, response, 'clipper')
             const next = { accessToken: response.accessToken, refreshToken: response.refreshToken }
-            if (!pairingEnded(replacing)) rememberRotated(key, next)
+            if (!endedPairing(replacing)) rememberRotated(key, next)
             return next
           })
           .finally(() => clipperRefreshesInFlight.delete(key))
@@ -160,7 +172,8 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
     // Nor is one that ended while the refresh was out (Disconnect, or the
     // cleanup after a refusal): its new tokens are neither saved nor used, so
     // the pairing isn't written back and the clip isn't sent.
-    if (pairingEnded(replacing)) throw new ClipperPairingEndedError()
+    const endedMeanwhile = endedPairing(replacing)
+    if (endedMeanwhile) throw endedPairingError(endedMeanwhile, replacing)
     currentCredentials = { ...currentCredentials, ...tokens }
     await onCredentials?.(currentCredentials)
     return currentCredentials
