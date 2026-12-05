@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { RETRY_MAX_AGE_MS, createClipperState } from './clipperState.js'
-import { loadExtension, settle } from './popupHarness.js'
+import { loadExtension, settle, until } from './popupHarness.js'
 
 // The popup and the worker together: expired retries are said once, and
 // Disconnect asks first, then clears the retries and their key (AUR-218).
@@ -151,7 +151,7 @@ test('while a clip waits an hourly alarm drops it once it expires, even if nobod
 
   ageRetries(popup.chrome.storage.local.data, RETRY_MAX_AGE_MS + 1000)
   for (const listener of alarms.onAlarm.listeners) listener({ name: 'aurora-retry-expiry' })
-  await settle()
+  await until(() => !alarms.set.has('aurora-retry-expiry'))
   assert.equal('clipperRetryCaptures' in popup.chrome.storage.local.data, false)
   assert.equal('clipperRetryPayloadKey' in popup.chrome.storage.local.data, false)
   assert.equal(alarms.set.has('aurora-retry-expiry'), false)
