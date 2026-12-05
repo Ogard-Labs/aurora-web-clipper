@@ -75,7 +75,9 @@ export function forgetClipperTokens(endedRefreshToken = null) {
   if (typeof endedRefreshToken === 'string') endedRefreshTokens.set(endedRefreshToken, at)
 }
 
-// The same message and code as Disconnect's own error in clipperState.js.
+// The same message and code as ClipperDisconnectedError, which #25 adds to
+// clipperState.js for Disconnect; whichever of the two merges second should
+// reuse the other's class.
 export class ClipperPairingEndedError extends Error {
   constructor() {
     super('Encrypted capture was turned off in this browser, so the clip was not sent.')
@@ -135,6 +137,8 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
   async function refreshClipperCredential() {
     if (!currentCredentials?.refreshToken) throw new ClipperApiError('Clipper authorization is unavailable.', 401, {}, 'clipper')
     const replacing = currentCredentials.refreshToken
+    // A pairing that has ended is not refreshed at all.
+    if (pairingEnded(replacing)) throw new ClipperPairingEndedError()
     const key = `${normalizedApiUrl} ${replacing}`
     let tokens = rotatedFor(key)
     if (!tokens) {
@@ -153,9 +157,9 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
       // Labelled here as well, for a caller that awaits the refresh itself.
       tokens = await pending.catch((error) => { throw madeWith('clipper', error, currentCredentials) })
     }
-    // The pairing ended while the refresh was out (Disconnect, or the cleanup
-    // after a refusal): its new tokens are neither saved nor used, so the
-    // pairing isn't written back and the clip isn't sent.
+    // Nor is one that ended while the refresh was out (Disconnect, or the
+    // cleanup after a refusal): its new tokens are neither saved nor used, so
+    // the pairing isn't written back and the clip isn't sent.
     if (pairingEnded(replacing)) throw new ClipperPairingEndedError()
     currentCredentials = { ...currentCredentials, ...tokens }
     await onCredentials?.(currentCredentials)

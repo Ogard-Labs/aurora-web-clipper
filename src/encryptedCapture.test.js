@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { beforeEach } from 'node:test'
 import { UNUSABLE_CAPTURE_KEY_MESSAGE, UnusableCaptureKeyError, encryptedCapture, refusedPairingStillStored, retryPreparedCapture } from './capture.js'
 import { createClipperApi, endedClipperPairingCount, forgetClipperTokens, rememberedClipperTokenCount, resetClipperTokenMemory } from './clipperApi.js'
 import { openCaptureEnvelope, sealCapturePayload } from './captureEnvelope.js'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
 import { createClipperState } from './clipperState.js'
 import { ml_kem768 } from './vendor/noble/post-quantum/ml-kem.js'
+
+// The worker's token memory lives in clipperApi.js for the whole file; each
+// test starts with nothing remembered and no pairing ended.
+beforeEach(() => resetClipperTokenMemory())
 
 // The clipper seals to both keys (envelope version 2) whenever the
 // workspace capture key has an ML-KEM half, and to X25519 alone (version 1)
@@ -547,7 +551,6 @@ function rotatingClipperApi(refreshToken) {
 }
 
 test('two clips that both find the capture token expired share one refresh, and neither ends the pairing (AUR-219)', async () => {
-  resetClipperTokenMemory()
   const expired = { ...credentials, accessToken: 'aur_clip_a_old', refreshToken: 'aur_clip_r_concurrent' }
   const storage = memoryStorage({ clipperCredentials: expired })
   const api = rotatingClipperApi(expired.refreshToken)
@@ -558,7 +561,6 @@ test('two clips that both find the capture token expired share one refresh, and 
 })
 
 test('a clip still holding the capture token another clip already refreshed uses the new one, with no second refresh (AUR-219)', async () => {
-  resetClipperTokenMemory()
   const expired = { ...credentials, accessToken: 'aur_clip_a_old', refreshToken: 'aur_clip_r_sequential' }
   const storage = memoryStorage({ clipperCredentials: expired })
   const api = rotatingClipperApi(expired.refreshToken)
@@ -609,7 +611,6 @@ function tokenServer(base, refreshToken, { failFirst = null } = {}) {
 const holding = (refreshToken) => ({ clientId: credentials.clientId, accessToken: 'aur_clip_a_expired', refreshToken })
 
 test('tokens one AuroraCloud handed out are never used for another, even for the same refresh token (AUR-219)', async () => {
-  resetClipperTokenMemory()
   const first = tokenServer(apiUrl, 'aur_clip_r_twoapis')
   const second = tokenServer('https://api.second.example', 'aur_clip_r_twoapis')
   await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_twoapis'), fetchImpl: first.fetchImpl }).listClipperAuthorizations()
@@ -619,7 +620,6 @@ test('tokens one AuroraCloud handed out are never used for another, even for the
 })
 
 test('the replacing tokens are remembered for 10 minutes only (AUR-219)', async () => {
-  resetClipperTokenMemory()
   const server = tokenServer(apiUrl, 'aur_clip_r_tenminutes')
   await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_tenminutes'), fetchImpl: server.fetchImpl }).listClipperAuthorizations()
   const realNow = Date.now
@@ -634,7 +634,6 @@ test('the replacing tokens are remembered for 10 minutes only (AUR-219)', async 
 })
 
 test('after a refresh fails, the next clip asks again instead of getting the same failure (AUR-219)', async () => {
-  resetClipperTokenMemory()
   const server = tokenServer(apiUrl, 'aur_clip_r_failsonce', { failFirst: 503 })
   await assert.rejects(createClipperApi({ apiUrl, credentials: holding('aur_clip_r_failsonce'), fetchImpl: server.fetchImpl }).listClipperAuthorizations(), (error) => error.status === 503)
   await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_failsonce'), fetchImpl: server.fetchImpl }).listClipperAuthorizations()
@@ -642,7 +641,6 @@ test('after a refresh fails, the next clip asks again instead of getting the sam
 })
 
 test('when a pairing ends, the replaced tokens it remembered are forgotten (AUR-219)', async () => {
-  resetClipperTokenMemory()
   const server = tokenServer(apiUrl, 'aur_clip_r_forgotten')
   await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_forgotten'), fetchImpl: server.fetchImpl }).listClipperAuthorizations()
   forgetClipperTokens()
@@ -718,7 +716,6 @@ test('a refused request is taken for the stored pairing only when it used that p
 })
 
 test('remembered tokens past 10 minutes are dropped when new ones are remembered (AUR-219)', async () => {
-  resetClipperTokenMemory()
   const first = tokenServer(apiUrl, 'aur_clip_r_pruneone')
   await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_pruneone'), fetchImpl: first.fetchImpl }).listClipperAuthorizations()
   assert.equal(rememberedClipperTokenCount(), 1)
@@ -734,7 +731,6 @@ test('remembered tokens past 10 minutes are dropped when new ones are remembered
 })
 
 test('the 403 cleanup forgets the replaced tokens it remembered (AUR-219)', async () => {
-  resetClipperTokenMemory()
   const remembered = tokenServer(apiUrl, 'aur_clip_r_forget403')
   await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_forget403'), fetchImpl: remembered.fetchImpl }).listClipperAuthorizations()
   assert.equal(rememberedClipperTokenCount(), 1)
@@ -755,7 +751,6 @@ test('a refused refresh says which refresh token it was made with (AUR-219)', as
 })
 
 test('after the 403 cleanup, a refresh still out for that pairing puts no tokens back (AUR-219)', async () => {
-  resetClipperTokenMemory()
   let answer
   const answered = new Promise((resolve) => { answer = resolve })
   let asked
@@ -782,7 +777,6 @@ test('after the 403 cleanup, a refresh still out for that pairing puts no tokens
 })
 
 test('an ended pairing\'s refresh token no longer stops a refresh from being remembered after 10 minutes (AUR-219)', async () => {
-  resetClipperTokenMemory()
   forgetClipperTokens('aur_clip_r_endedprune')
   const realNow = Date.now
   Date.now = () => realNow() + 10 * 60 * 1000 + 1
@@ -797,7 +791,6 @@ test('an ended pairing\'s refresh token no longer stops a refresh from being rem
 })
 
 test('an ended pairing past 10 minutes is dropped the next time the memory is used, without being looked up (AUR-219)', async () => {
-  resetClipperTokenMemory()
   forgetClipperTokens('aur_clip_r_endedgone')
   assert.equal(endedClipperPairingCount(), 1)
   const realNow = Date.now
@@ -811,7 +804,6 @@ test('an ended pairing past 10 minutes is dropped the next time the memory is us
 })
 
 test('a refresh whose pairing ended while it was out is not saved or used (AUR-219)', async () => {
-  resetClipperTokenMemory()
   let answer
   const answered = new Promise((resolve) => { answer = resolve })
   let asked

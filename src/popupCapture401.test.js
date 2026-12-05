@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { beforeEach } from 'node:test'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
 import { createClipperApi, forgetClipperTokens, rememberedClipperTokenCount, resetClipperTokenMemory } from './clipperApi.js'
 import { jsonResponse, loadExtension, settle, until } from './popupHarness.js'
 import { pairedAgainMessage, pairingEndedMessage } from './popupState.js'
+
+// The worker's token memory lives in clipperApi.js for the whole file; each
+// test starts with nothing remembered and no pairing ended.
+beforeEach(() => resetClipperTokenMemory())
 
 // A 401 for the clipper's own capture token ends only its pairing and offers
 // to pair again; a 401 for the account session still signs out (AUR-219).
@@ -278,7 +282,6 @@ test('Retry pending capture refused while this browser was paired again says enc
 })
 
 test('when a refused capture token ends the pairing, the worker forgets the replaced tokens it remembered', async () => {
-  resetClipperTokenMemory()
   // The refresh works, then AuroraCloud refuses the new token too: the pairing ends.
   const fetch = async (url, init = {}) => {
     const { pathname } = new URL(url)
@@ -299,7 +302,6 @@ test('when a refused capture token ends the pairing, the worker forgets the repl
 })
 
 test('Disconnect in the popup makes the worker forget the replaced tokens it remembered', async () => {
-  resetClipperTokenMemory()
   const popup = await loadExtension({ local: { session, ...paired }, sync: { apiUrl, workspaceId: encryptedId }, fetch: aurora() })
   // A refresh in this worker remembers the tokens it replaced.
   const refreshed = async () => jsonResponse(200, { accessToken: 'aur_clip_a_kept1', refreshToken: 'aur_clip_r_kept1' })
@@ -312,7 +314,6 @@ test('Disconnect in the popup makes the worker forget the replaced tokens it rem
 })
 
 test('saving refreshed tokens leaves the replaced tokens the worker remembered', async () => {
-  resetClipperTokenMemory()
   const popup = await loadExtension({ local: { session, ...paired }, sync: { apiUrl, workspaceId: encryptedId }, fetch: aurora() })
   const refreshed = async () => jsonResponse(200, { accessToken: 'aur_clip_a_rot1', refreshToken: 'aur_clip_r_rot1' })
   await createClipperApi({ apiUrl, credentials: { clientId: vector.context.clientId, accessToken: 'aur_clip_a_rot0', refreshToken: 'aur_clip_r_rot0' }, fetchImpl: async (url) => (url.endsWith('/token/refresh') ? refreshed() : jsonResponse(401, {})) }).listClipperAuthorizations().catch(() => {})
@@ -323,7 +324,6 @@ test('saving refreshed tokens leaves the replaced tokens the worker remembered',
 })
 
 test('a refresh still out when the pairing ends does not put its tokens back', async () => {
-  resetClipperTokenMemory()
   const late = { clientId: vector.context.clientId, accessToken: 'aur_clip_a_late0', refreshToken: 'aur_clip_r_late0' }
   const popup = await loadExtension({ local: { session, ...paired, clipperCredentials: late }, sync: { apiUrl, workspaceId: encryptedId }, fetch: aurora() })
   let answer
@@ -346,8 +346,7 @@ test('a refresh still out when the pairing ends does not put its tokens back', a
   assert.equal(rememberedClipperTokenCount(), 0)
 })
 
-test('a clip that read the pairing before Disconnect puts no tokens back when it refreshes after', async () => {
-  resetClipperTokenMemory()
+test('a clip that read the pairing before Disconnect neither refreshes it nor puts it back', async () => {
   let refused = false
   const fetch = async (url, init = {}) => {
     const { pathname } = new URL(url)
@@ -370,7 +369,8 @@ test('a clip that read the pairing before Disconnect puts no tokens back when it
   }
   for (const listener of worker.chrome.commands.onCommand.listeners) listener('clip-page', { id: 7, windowId: 1 })
   await until(() => 'lastCapture' in worker.chrome.storage.session.data)
-  assert.equal(refused, true, 'the clip refreshed after Disconnect')
+  assert.equal(refused, true, 'the clip was refused after Disconnect')
+  assert.equal(worker.requests.filter((request) => new URL(request.url).pathname === '/api/clipper/token/refresh').length, 0, 'the ended pairing is not refreshed')
   assert.equal(rememberedClipperTokenCount(), 0)
   assert.equal('clipperCredentials' in worker.chrome.storage.local.data, false, 'Disconnect stays: the refreshed pairing is not written back')
   assert.equal(worker.chrome.storage.session.data.lastCapture.message, 'Encrypted capture was turned off in this browser, so the clip was not sent.')
