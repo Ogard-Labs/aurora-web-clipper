@@ -50,7 +50,7 @@ function jsonResponse(status, payload) {
 
 // AuroraCloud's clipper routes: each capture submit takes the next answer, and
 // the authorization list serves `currentKey`.
-function stubClipperApi({ submits, currentKey, authorizations = null }) {
+function stubClipperApi({ submits, currentKey, authorizations = null, refresh = null }) {
   const answers = [...submits]
   const captures = []
   const headers = []
@@ -70,6 +70,7 @@ function stubClipperApi({ submits, currentKey, authorizations = null }) {
       if (typeof authorizations === 'number') return jsonResponse(authorizations, { error: 'Clipper authorization was revoked.' })
       return jsonResponse(200, { authorizations: authorizations ?? [authorizationWith(currentKey)] })
     }
+    if (url === `${apiUrl}/api/clipper/token/refresh` && typeof refresh === 'number') return jsonResponse(refresh, { error: 'Clipper authorization is invalid.' })
     throw new Error(`Unexpected fetch call to ${url}`)
   }
   return { fetchImpl, captures, headers }
@@ -233,6 +234,42 @@ test('a saved unusable key for a clipper AuroraCloud refuses (revoked) shows tha
   await assert.rejects(
     encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(outOfRangeKem(3)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }),
     (error) => !(error instanceof UnusableCaptureKeyError) && error.status === 403,
+  )
+  assert.deepEqual(api.captures, [])
+})
+
+test('a saved unusable key when AuroraCloud answers the key request with a server error: the unusable-key message', async () => {
+  const storage = memoryStorage()
+  const api = stubClipperApi({ submits: [], currentKey: null, authorizations: 503 })
+  await assert.rejects(
+    encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(outOfRangeKem(3)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }),
+    (error) => error instanceof UnusableCaptureKeyError && error.message === UNUSABLE_CAPTURE_KEY_MESSAGE,
+  )
+  assert.deepEqual(api.captures, [])
+  assert.deepEqual(await createClipperState({ storage }).getPreparedCaptures(), [])
+})
+
+test('a saved unusable key for a clipper whose token AuroraCloud no longer takes (401): signed out, that answer shown', async () => {
+  const storage = memoryStorage({ clipperCredentials: credentials })
+  const api = stubClipperApi({ submits: [], currentKey: null, authorizations: 401, refresh: 401 })
+  await assert.rejects(
+    encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(outOfRangeKem(3)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }),
+    (error) => !(error instanceof UnusableCaptureKeyError) && error.status === 401,
+  )
+  assert.equal('clipperCredentials' in storage.data, false)
+  assert.deepEqual(api.captures, [])
+  assert.deepEqual(await createClipperState({ storage }).getPreparedCaptures(), [])
+})
+
+test('a saved unusable key when the new key cannot be saved here shows that failure, not the unusable-key message', async () => {
+  const storage = memoryStorage()
+  storage.set = async (values) => {
+    if ('clipperAuthorizations' in values) throw new Error('QUOTA_BYTES quota exceeded')
+  }
+  const api = stubClipperApi({ submits: [], currentKey: bothKeys(4) })
+  await assert.rejects(
+    encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(outOfRangeKem(3)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }),
+    (error) => !(error instanceof UnusableCaptureKeyError) && /QUOTA_BYTES/.test(error.message),
   )
   assert.deepEqual(api.captures, [])
 })

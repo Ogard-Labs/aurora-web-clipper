@@ -329,6 +329,14 @@ class NotApprovedError extends Error {
   }
 }
 
+// AuroraCloud could not be asked at all: no network, a timeout, or a server
+// error or rate limit. Any other answer (not approved, revoked, signed out)
+// and any local failure is shown as it is.
+function refreshUnavailable(error) {
+  if (error instanceof TypeError || error?.name === 'AbortError' || error?.name === 'TimeoutError') return true
+  return error instanceof ClipperApiError && (error.status >= 500 || error.status === 429)
+}
+
 async function refreshAuthorization({ api, storage, workspaceId }) {
   const list = await api.listClipperAuthorizations()
   const next = list.find((item) => item?.workspaceId === workspaceId && item.captureKey?.publicKey)
@@ -393,10 +401,9 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
       next = await refreshAuthorization({ api, storage, workspaceId })
     } catch (refreshError) {
       // An unusable saved key kept nothing and sent nothing. If AuroraCloud
-      // can't be reached for the current key (a network failure), the popup
-      // says why the clip was not sent, not the network's own error. An answer
-      // from AuroraCloud (no longer approved, revoked) is shown as it is.
-      if (unusable && !(refreshError instanceof ClipperApiError) && !(refreshError instanceof NotApprovedError)) throw error
+      // can't be asked for the current key (refreshUnavailable), the popup says
+      // why the clip was not sent, not the network's own error.
+      if (unusable && refreshUnavailable(refreshError)) throw error
       throw refreshError
     }
     context = { ...context, generation: next.captureKey.generation }
