@@ -36,6 +36,11 @@
 - If the clipper says authorization is stale, disconnect it and pair again. A
   workspace administrator may have revoked this browser or rotated its capture
   key.
+- If the clipper says Aurora no longer accepts this browser's encrypted
+  capture, its own capture token was refused (revoked, or expired after a long
+  time unused). Encrypted capture is turned off in this browser; your Aurora
+  sign-in in the clipper stays. Select **Pair again**, or sign in first if you
+  are not signed in, and approve the new code in Aurora.
 - A successful encrypted clip may briefly show as pending. It appears in Inbox
   after a trusted Aurora client unlocks and materializes the workspace.
 

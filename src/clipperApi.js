@@ -1,12 +1,23 @@
 import { CLIENT_CAPABILITIES } from './auth.js'
 
+// `credential` says which credential the failed request was made with:
+// 'clipper' for the clipper's own capture token (and its refresh), 'session'
+// for the person's account session, null for neither. The popup uses it to
+// tell a refused capture token, which ends only the pairing, from a refused
+// account session, which signs the person out (popup.js).
 export class ClipperApiError extends Error {
-  constructor(message, status, payload = {}) {
+  constructor(message, status, payload = {}, credential = null) {
     super(message)
     this.name = 'ClipperApiError'
     this.status = status
     this.payload = payload
+    this.credential = credential
   }
+}
+
+function madeWith(credential, error) {
+  if (error instanceof ClipperApiError && error.credential === null) error.credential = credential
+  return error
 }
 
 export function normalizeClipperApiUrl(value) {
@@ -41,16 +52,25 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
   }
 
   async function refreshClipperCredential() {
-    if (!currentCredentials?.refreshToken) throw new ClipperApiError('Clipper authorization is unavailable.', 401)
-    const response = await request('/api/clipper/token/refresh', { method: 'POST', body: JSON.stringify({ refreshToken: currentCredentials.refreshToken }) })
-    if (typeof response.accessToken !== 'string' || typeof response.refreshToken !== 'string') throw new ClipperApiError('AuroraCloud returned invalid clipper credentials.', 500, response)
+    if (!currentCredentials?.refreshToken) throw new ClipperApiError('Clipper authorization is unavailable.', 401, {}, 'clipper')
+    const response = await request('/api/clipper/token/refresh', { method: 'POST', body: JSON.stringify({ refreshToken: currentCredentials.refreshToken }) }).catch((error) => { throw madeWith('clipper', error) })
+    if (typeof response.accessToken !== 'string' || typeof response.refreshToken !== 'string') throw new ClipperApiError('AuroraCloud returned invalid clipper credentials.', 500, response, 'clipper')
     currentCredentials = { ...currentCredentials, accessToken: response.accessToken, refreshToken: response.refreshToken }
     await onCredentials?.(currentCredentials)
     return currentCredentials
   }
 
+  // Every request made with the capture token, its refresh included.
   async function scoped(run) {
-    if (!currentCredentials?.accessToken) throw new ClipperApiError('Pair this clipper before capturing.', 401)
+    try {
+      return await scopedOnce(run)
+    } catch (error) {
+      throw madeWith('clipper', error)
+    }
+  }
+
+  async function scopedOnce(run) {
+    if (!currentCredentials?.accessToken) throw new ClipperApiError('Pair this clipper before capturing.', 401, {}, 'clipper')
     try {
       return await run(currentCredentials.accessToken)
     } catch (error) {
@@ -76,6 +96,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
       // Made with the account session, so it says hybrid-read as every account-session request does (auth.js).
       const headers = input.sessionToken ? { 'X-Aurora-Client-Capabilities': CLIENT_CAPABILITIES } : {}
       return request('/api/clipper/pairings', { method: 'POST', headers, body: JSON.stringify({ workspaceId: input.workspaceId, deviceId: input.deviceId, deviceLabel: input.deviceLabel, exchangeSecret: input.exchangeSecret }) }, input.sessionToken)
+        .catch((error) => { throw input.sessionToken ? madeWith('session', error) : error })
     },
     pollPairingExchange(input) {
       return request(`/api/clipper/pairings/${encodeURIComponent(input.pairingCode)}/exchange`, { method: 'POST', body: JSON.stringify({ exchangeSecret: input.exchangeSecret }) })

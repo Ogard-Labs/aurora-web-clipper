@@ -1,11 +1,15 @@
 export const DEFAULT_API_URL = 'https://api.aurora.ink'
 
+// `credential` is 'session' when the failed request was made with the
+// person's account session or its refresh token, as in ClipperApiError
+// (clipperApi.js); null otherwise, as for a sign-in.
 export class AuroraClipperApiError extends Error {
-  constructor(message, status, payload) {
+  constructor(message, status, payload, credential = null) {
     super(message)
     this.name = 'AuroraClipperApiError'
     this.status = status
     this.payload = payload
+    this.credential = credential
   }
 }
 
@@ -154,7 +158,17 @@ export function refreshSession({ apiUrl, refreshToken, fetchImpl = fetch, now = 
 }
 
 // Runs `send` with the session; on 401 refreshes once, saves, and retries.
-async function withSession({ apiUrl, session, onSession, fetchImpl }, send) {
+// Its errors say they came from the account session.
+async function withSession(options, send) {
+  try {
+    return await withSessionOnce(options, send)
+  } catch (error) {
+    if (error instanceof AuroraClipperApiError && error.credential === null) error.credential = 'session'
+    throw error
+  }
+}
+
+async function withSessionOnce({ apiUrl, session, onSession, fetchImpl }, send) {
   try {
     return { value: await send(session), session }
   } catch (error) {

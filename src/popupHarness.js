@@ -1,0 +1,195 @@
+// Test helper, not shipped (scripts/package.mjs lists the shipped files).
+// Loads src/popup.js and src/background.js against a small stand-in for the
+// popup's DOM and the chrome.* APIs they use, and routes the popup's messages
+// to the worker's listeners, so a test can click the popup's buttons and see
+// what both do. Each call loads fresh copies of the two.
+
+let loads = 0
+
+class FakeElement {
+  constructor(id = '', tagName = 'div') {
+    this.id = id
+    this.tagName = tagName.toUpperCase()
+    this.children = []
+    this.textContent = ''
+    this.value = ''
+    this.disabled = false
+    this.dataset = {}
+    this.attributes = {}
+    this.listeners = {}
+    const classes = new Set()
+    this.classList = {
+      toggle: (name, force) => {
+        const on = force ?? !classes.has(name)
+        if (on) classes.add(name)
+        else classes.delete(name)
+        return on
+      },
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name),
+      contains: (name) => classes.has(name),
+    }
+  }
+
+  get hidden() {
+    return this.classList.contains('hidden')
+  }
+
+  replaceChildren(...nodes) {
+    this.children = nodes
+    this.textContent = nodes.map((node) => (typeof node === 'string' ? node : node?.textContent ?? '')).join('')
+  }
+
+  append(...nodes) {
+    this.children.push(...nodes)
+  }
+
+  setAttribute(name, value) {
+    this.attributes[name] = String(value)
+  }
+
+  addEventListener(type, listener) {
+    ;(this.listeners[type] ??= []).push(listener)
+  }
+
+  querySelectorAll(selector) {
+    return selector === 'button' ? this.children.filter((child) => child instanceof FakeElement && child.tagName === 'BUTTON') : []
+  }
+
+  focus() {}
+
+  async click() {
+    for (const listener of this.listeners.click ?? []) await listener()
+    await settle()
+  }
+}
+
+// Lets the popup's and the worker's pending promises run.
+export async function settle(rounds = 40) {
+  for (let index = 0; index < rounds; index += 1) await new Promise((resolve) => setImmediate(resolve))
+}
+
+function storageArea(initial = {}) {
+  const data = structuredClone(initial)
+  return {
+    data,
+    async get(keys) {
+      if (keys === null || keys === undefined) return structuredClone(data)
+      if (Array.isArray(keys)) return Object.fromEntries(keys.filter((key) => key in data).map((key) => [key, structuredClone(data[key])]))
+      if (typeof keys === 'string') return keys in data ? { [keys]: structuredClone(data[keys]) } : {}
+      return Object.fromEntries(Object.entries(keys).map(([key, fallback]) => [key, key in data ? structuredClone(data[key]) : fallback]))
+    },
+    async set(values) {
+      Object.assign(data, structuredClone(values))
+    },
+    async remove(keys) {
+      for (const key of [keys].flat()) delete data[key]
+    },
+  }
+}
+
+const event = () => {
+  const listeners = []
+  return { listeners, addListener: (listener) => listeners.push(listener) }
+}
+
+// Elements the popup starts with hidden in popup.html.
+const HIDDEN_AT_START = new Set(['statusAction', 'retryCapture', 'retryNotice', 'duplicate', 'signOutReady', 'mfaPanel', 'accountBar', 'pairCard', 'captureCard', 'stateApprove', 'workspaceHint', 'oauthProviders'])
+
+export const TEST_PAGE = { title: 'Example page', url: 'https://example.com/article', selection: '', selectionNodes: [], description: 'An example', linkText: '' }
+
+// `fetch` answers the worker's and the popup's requests to AuroraCloud (none by
+// default). `onMessage(message)` may answer a popup message before the worker
+// does; `worker: false` leaves the popup with no worker, as one from before
+// the popup that doesn't know its messages.
+export async function loadExtension({ local = {}, sync = {}, session = {}, fetch = null, onMessage = async () => undefined, worker = true } = {}) {
+  const elements = new Map()
+  const element = (id) => {
+    if (!elements.has(id)) {
+      const item = new FakeElement(id, id === 'workspaceSelect' ? 'select' : 'div')
+      if (HIDDEN_AT_START.has(id)) item.classList.add('hidden')
+      elements.set(id, item)
+    }
+    return elements.get(id)
+  }
+  const clipButtons = ['page', 'selection', 'screenshot', 'article'].map((mode) => {
+    const button = new FakeElement(`clip-${mode}`, 'button')
+    button.dataset.mode = mode
+    return button
+  })
+  const messages = []
+  const requests = []
+  const onRuntimeMessage = event()
+  const runtimeId = 'aknfkfnafcppbgknjbibgpcgfhlpgcme'
+
+  // The worker's onMessage listeners, called as Chrome calls them.
+  const toWorker = (message) => new Promise((resolve) => {
+    let waiting = false
+    for (const listener of onRuntimeMessage.listeners) {
+      if (listener(message, { id: runtimeId }, resolve) === true) waiting = true
+    }
+    if (!waiting) resolve(undefined)
+  })
+
+  const chrome = {
+    runtime: {
+      id: runtimeId,
+      async sendMessage(message) {
+        messages.push(message)
+        const answer = (await onMessage(message)) ?? (worker ? await toWorker(message) : undefined)
+        // A worker that doesn't answer closes the port, and Chrome rejects.
+        if (answer === undefined) throw new Error('The message port closed before a response was received.')
+        return answer
+      },
+      onMessage: onRuntimeMessage,
+      onInstalled: event(),
+      onStartup: event(),
+    },
+    storage: {
+      local: storageArea(local),
+      sync: storageArea(sync),
+      session: storageArea(session),
+      onChanged: event(),
+    },
+    tabs: {
+      async query() { return [{ id: 7, windowId: 1 }] },
+      async get(id) { return { id, windowId: 1 } },
+      async create() {},
+    },
+    scripting: { async executeScript() { return [{ result: structuredClone(TEST_PAGE) }] } },
+    action: { async setBadgeText() {}, async setBadgeBackgroundColor() {} },
+    contextMenus: { onClicked: event(), removeAll() {}, create() {} },
+    commands: { onCommand: event() },
+    identity: {},
+    permissions: { async request() { return true } },
+  }
+  globalThis.chrome = chrome
+  globalThis.window = { closed: false, close() { this.closed = true } }
+  globalThis.document = {
+    querySelector: (selector) => element(selector.replace(/^#/, '')),
+    querySelectorAll: (selector) => (selector === '[data-mode]' ? clipButtons : []),
+    createElement: (tagName) => new FakeElement('', tagName),
+  }
+  // Every request to AuroraCloud goes to the test's `fetch`; there is no network.
+  globalThis.fetch = async (url, init = {}) => {
+    requests.push({ url: String(url), method: init.method ?? 'GET', authorization: new Headers(init.headers).get('Authorization') })
+    if (fetch) return fetch(String(url), init)
+    throw new TypeError('No network in tests.')
+  }
+  loads += 1
+  if (worker) await import(`./background.js?load=${loads}`)
+  await import(`./popup.js?load=${loads}`)
+  await settle()
+  return {
+    chrome,
+    messages,
+    requests,
+    element,
+    clipButton: (mode) => clipButtons.find((button) => button.dataset.mode === mode),
+    statusText: () => element('status').textContent,
+  }
+}
+
+export function jsonResponse(status, payload) {
+  return new Response(JSON.stringify(payload), { status, headers: { 'Content-Type': 'application/json' } })
+}

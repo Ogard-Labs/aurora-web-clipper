@@ -10,6 +10,23 @@ export function encryptedCaptureSuccessMessage() {
   return 'Encrypted clip queued. It will appear after Aurora unlocks this workspace.'
 }
 
+// A clip, menu clip or retry answered 401 for the clipper's own capture
+// token: only the pairing has ended. Told apart from the account session's
+// 401 by the credential the request was made with, never by its message.
+export function capturePairingRefused(response) {
+  return response?.status === 401 && response?.credential === 'clipper'
+}
+
+// A 401 for the person's account session: they are signed out, as before.
+export function accountSessionRefused(response) {
+  return response?.status === 401 && response?.credential === 'session'
+}
+
+export function pairingEndedMessage({ signedIn }) {
+  const ended = "The clip wasn't sent: Aurora no longer accepts this browser's encrypted capture, so it was turned off here."
+  return signedIn ? `${ended} You're still signed in. Pair this browser again to clip into encrypted workspaces.` : `${ended} Sign in, then pair this browser again to clip into encrypted workspaces.`
+}
+
 export function shouldStopPairingPoll(error, expiresAt, now = Date.now()) {
   if (Date.parse(expiresAt) <= now) return true
   return error?.status === 400 || error?.status === 403

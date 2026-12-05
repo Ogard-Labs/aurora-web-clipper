@@ -348,3 +348,26 @@ test('API requests never send or store browser cookies', async () => {
   await refreshSession({ apiUrl: 'https://api.aurora.ink', refreshToken: 'r-cookie-old', fetchImpl })
   assert.equal(calls[0].init.credentials, 'omit')
 })
+
+test('a request made with the account session says so when it fails, its refresh included; a sign-in does not (AUR-219)', async () => {
+  const refused = createFetchStub([
+    () => jsonResponse(401, { error: 'Token expired.' }),
+    () => jsonResponse(401, { error: 'Session expired.' }),
+  ])
+  await assert.rejects(
+    () => requestWithSession({ apiUrl: 'https://api.auroradocs.eu', session: { accessToken: 'expired-access', refreshToken: 'expired-refresh', user: null }, path: '/workspaces', fetchImpl: refused.fetchImpl }),
+    (error) => error instanceof AuroraClipperApiError && error.status === 401 && error.credential === 'session',
+  )
+  assert.deepEqual(refused.calls.map((call) => new URL(call.url).pathname), ['/workspaces', '/auth/refresh'])
+
+  await assert.rejects(
+    () => listWorkspacesWithSession({ apiUrl: 'https://api.auroradocs.eu', session: null }),
+    (error) => error.status === 401 && error.credential === 'session',
+  )
+
+  const badPassword = createFetchStub([() => jsonResponse(401, { error: 'Wrong email or password.' })])
+  await assert.rejects(
+    () => signIn({ apiUrl: 'https://api.auroradocs.eu', email: 'person@example.test', password: 'not-it', fetchImpl: badPassword.fetchImpl }),
+    (error) => error.status === 401 && error.credential === null,
+  )
+})

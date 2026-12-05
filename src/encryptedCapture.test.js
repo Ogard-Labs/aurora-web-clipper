@@ -270,7 +270,7 @@ test('a saved unusable key for a clipper whose token AuroraCloud no longer takes
   const api = stubClipperApi({ submits: [], currentKey: null, authorizations: 401, refresh: 401 })
   await assert.rejects(
     encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(outOfRangeKem(3)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }),
-    (error) => !(error instanceof UnusableCaptureKeyError) && error.status === 401,
+    (error) => !(error instanceof UnusableCaptureKeyError) && error.status === 401 && error.credential === 'clipper',
   )
   assert.equal('clipperCredentials' in storage.data, false)
   assert.deepEqual(api.captures, [])
@@ -499,4 +499,24 @@ test('a waiting version 1 retry for an older generation is left to the rotation 
   assert.deepEqual(api.captures.map((body) => [body.generation, body.envelopeVersion, body.envelope.version]), [[3, 1, 1], [4, 2, 2]])
   assert.deepEqual(api.captures[0].envelope, waiting.envelope)
   assert.deepEqual(await openSubmitted(api.captures[1]), vector.payload)
+})
+
+test('a request made with the capture token says so when it fails, its refresh included; the pairing start says it used the account session (AUR-219)', async () => {
+  const api = stubClipperApi({ submits: [], currentKey: x25519Only(1), refresh: 401 })
+  const refused = async (url, init) => (url.endsWith('/captures') ? jsonResponse(401, { error: 'Token expired.' }) : api.fetchImpl(url, init))
+  const client = createClipperApi({ apiUrl, credentials, fetchImpl: refused })
+  const envelope = { version: 1, ephemeralPublicKey: 'ephemeral', ciphertext: 'sealed' }
+  await assert.rejects(
+    client.submitEncryptedCapture({ workspaceId, captureId: 'capture00000051', generation: 1, envelopeVersion: 1, envelope }),
+    (error) => error.status === 401 && error.credential === 'clipper',
+  )
+  await assert.rejects(
+    createClipperApi({ apiUrl, credentials: null, fetchImpl: refused }).listClipperAuthorizations(),
+    (error) => error.status === 401 && error.credential === 'clipper',
+  )
+  const pairing = createClipperApi({ apiUrl, fetchImpl: async () => jsonResponse(401, { error: 'Session expired.' }) })
+  await assert.rejects(
+    pairing.startClipperPairing({ workspaceId, deviceId: 'device', deviceLabel: 'Clipper', exchangeSecret: 'secret', sessionToken: 'account-access' }),
+    (error) => error.status === 401 && error.credential === 'session',
+  )
 })

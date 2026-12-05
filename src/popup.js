@@ -4,7 +4,7 @@ import { createClipperState } from './clipperState.js'
 import { listOAuthProviders, requestOAuthLinkEmail } from './oauth.js'
 import { ensureHostPermission } from './permissions.js'
 import { freshLastCapture } from './menus.js'
-import { appUrl as appUrlFor, capturePath, chooseWorkspaceId, encryptedCaptureSuccessMessage, objectUrl, providerMarks, shouldStopPairingPoll, workspaceChoices, workspaceHint, workspaceLoadProblem, workspaceOptionLabel } from './popupState.js'
+import { accountSessionRefused, appUrl as appUrlFor, capturePairingRefused, capturePath, chooseWorkspaceId, encryptedCaptureSuccessMessage, objectUrl, pairingEndedMessage, providerMarks, shouldStopPairingPoll, workspaceChoices, workspaceHint, workspaceLoadProblem, workspaceOptionLabel } from './popupState.js'
 
 const form = Object.fromEntries(['apiUrl','workspaceId','stateConnect','stateApprove','pairingCode','pairingExpiry','openAurora','cancelPairing','previewTitle','previewUrl','signedOutPanel','signedInAs','sessionAvatar','pairClipper','pairingStatus','email','password','signIn','signOut','signOutReady','mfaPanel','mfaHint','mfaMethod','mfaCode','verifyMfa','requestEmailCode','cancelMfa','status','retryCapture','oauthProviders','statusAction','intro','accountBar','pairCard','captureCard','workspaceSelect','workspaceHint','note','tags','duplicate','duplicateOpen'].map((id) => [id, document.querySelector(`#${id}`)]))
 
@@ -99,7 +99,7 @@ async function showLastCapture() {
   const { lastCapture } = await chrome.storage.session.get({ lastCapture: null }); await chrome.storage.session.remove('lastCapture')
   try { const tab = await activeTabId(); if (tab) await chrome.action.setBadgeText({ tabId: tab, text: '' }) } catch { /* no tab */ }
   const last = freshLastCapture(lastCapture); if (!last || busy) return
-  if (last.ok) showSaved(last.notice ? `${last.message} ${last.notice}` : last.message, last.objectId, last.apiUrl); else setStatus(last.message, 'error')
+  if (last.ok) showSaved(last.notice ? `${last.message} ${last.notice}` : last.message, last.objectId, last.apiUrl); else if (capturePairingRefused(last)) showPairingEnded(); else setStatus(last.message, 'error')
 }
 async function activeTabId() { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return tab?.id ?? null }
 
@@ -192,10 +192,17 @@ async function reloadCaptureState() {
   pendingRetries = await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures(); populateWorkspacePicker()
 }
 
+// The worker has already removed the pairing (background.js); the account
+// sign-in, if any, stays, and the popup offers to pair again.
+function showPairingEnded() {
+  const signedIn = Boolean(currentSession?.accessToken && currentSession?.refreshToken)
+  setStatus(pairingEndedMessage({ signedIn }), 'error'); if (signedIn) setStatusAction('Pair again', handlePair)
+}
+
 function showSaved(message, objectId, apiUrl = form.apiUrl.value) { setStatus(message, 'success'); if (objectId) setStatusAction('Open in Aurora', () => chrome.tabs.create({ url: objectUrl(apiUrl, objectId) })) }
 
 async function retryCapture() {
-  try { setBusy(true); setBusyStatus('Retrying encrypted capture...'); const response = await chrome.runtime.sendMessage({ type: 'AURORA_RETRY_CAPTURE' }); await reloadCaptureState(); if (!response?.ok) throw new Error(response?.error || 'Retry failed.'); setStatus(encryptedCaptureSuccessMessage(), 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
+  try { setBusy(true); setBusyStatus('Retrying encrypted capture...'); const response = await chrome.runtime.sendMessage({ type: 'AURORA_RETRY_CAPTURE' }); await reloadCaptureState(); if (capturePairingRefused(response)) { showPairingEnded(); return } if (!response?.ok) throw new Error(response?.error || 'Retry failed.'); setStatus(encryptedCaptureSuccessMessage(), 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
 }
 
 async function clip(mode) {
@@ -204,7 +211,11 @@ async function clip(mode) {
     const response = await chrome.runtime.sendMessage({ type: 'AURORA_CLIP', mode, note: form.note.value, tags: form.tags.value })
     if (response?.pending) { window.close(); return }
     await chrome.storage.session.remove('lastCapture'); await reloadCaptureState()
-    if (!response?.ok) { if (response?.status === 401 && currentSession) await clearSession(); throw new Error(response?.error || 'Capture failed.') }
+    // A 401 for the clipper's own capture token ends only its pairing; a 401
+    // for the account session signs the person out. The worker says which
+    // credential the refused request was made with.
+    if (capturePairingRefused(response)) { showPairingEnded(); return }
+    if (!response?.ok) { if (accountSessionRefused(response) && currentSession) await clearSession(); throw new Error(response?.error || 'Capture failed.') }
     form.note.value = ''; form.tags.value = ''; if (response.path === 'quick') duplicateId = response.objectId
     const message = response.path === 'encrypted' ? encryptedCaptureSuccessMessage() : 'Saved to Aurora Inbox.'
     showSaved(response.notice ? `${message} ${response.notice}` : message, response.objectId)

@@ -2,6 +2,7 @@ import { DEFAULT_API_URL, listWorkspacesWithSession, normalizeApiUrl } from './a
 import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, retryPreparedCapture } from './capture.js'
 import { CLIP_PAGE_COMMAND, MENU_ITEMS, SUCCESS_BADGE_MS, badgeFor, requestFromMenu } from './menus.js'
 import { OAuthCancelledError, runOAuthSignIn } from './oauth.js'
+import { capturePairingRefused } from './popupState.js'
 
 // Every capture, from the popup, the right-click menu or the shortcut, runs
 // through clip() below and reports with report().
@@ -21,8 +22,19 @@ chrome.commands.onCommand.addListener((command, tab) => {
   if (command === CLIP_PAGE_COMMAND && typeof tab?.id === 'number') void runAndReport({ mode: 'page', tabId: tab.id, windowId: tab.windowId })
 })
 
+// `credential` says which credential a refused request was made with (see
+// ClipperApiError in clipperApi.js), so the popup never takes a refused
+// capture token for a refused account session.
 function errorResponse(error) {
-  return { ok: false, error: error instanceof Error ? error.message : String(error), code: error?.code ?? null, status: error?.status ?? null }
+  return { ok: false, error: error instanceof Error ? error.message : String(error), code: error?.code ?? null, status: error?.status ?? null, credential: error?.credential ?? null }
+}
+
+// AuroraCloud refused the clipper's own capture token, and its refresh, so
+// the pairing has ended: its credentials and every workspace authorization
+// made under them go. The account session stays.
+async function endPairingIfRefused(error) {
+  if (!capturePairingRefused(error)) return
+  await chrome.storage.local.remove(['clipperCredentials', 'clipperAuthorizations']).catch(() => {})
 }
 
 async function activeTab() {
@@ -159,7 +171,7 @@ async function finishCrop(message, sender) {
 async function report(result, tabId) {
   const { apiUrl } = await chrome.storage.sync.get({ apiUrl: DEFAULT_API_URL })
   const message = result.ok ? (result.path === 'encrypted' ? 'Encrypted clip queued. It will appear after Aurora unlocks this workspace.' : 'Saved to Aurora Inbox.') : result.error
-  await chrome.storage.session.set({ lastCapture: { ok: result.ok, message, notice: result.notice ?? null, objectId: result.objectId ?? null, apiUrl: normalizeApiUrl(apiUrl), at: Date.now() } })
+  await chrome.storage.session.set({ lastCapture: { ok: result.ok, message, notice: result.notice ?? null, objectId: result.objectId ?? null, apiUrl: normalizeApiUrl(apiUrl), status: result.status ?? null, credential: result.credential ?? null, at: Date.now() } })
   if (typeof tabId !== 'number') return
   const badge = badgeFor(result)
   await chrome.action.setBadgeBackgroundColor({ tabId, color: badge.color })
@@ -172,6 +184,7 @@ async function runAndReport(request) {
   try {
     response = { ok: true, ...(await clip(request)) }
   } catch (error) {
+    await endPairingIfRefused(error)
     response = errorResponse(error)
   }
   if (!response.pending) await report(response, response.tabId ?? request.tabId).catch(() => {})
@@ -222,7 +235,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'AURORA_RETRY_CAPTURE') {
     chrome.storage.local.get({ clipperCredentials: null })
       .then(({ clipperCredentials }) => retryPreparedCapture({ storage: chrome.storage.local, credentials: clipperCredentials }))
-      .then((result) => sendResponse({ ok: true, captureId: result?.captureId ?? null }), (error) => sendResponse(errorResponse(error)))
+      .then((result) => sendResponse({ ok: true, captureId: result?.captureId ?? null }), async (error) => {
+        await endPairingIfRefused(error)
+        sendResponse(errorResponse(error))
+      })
     return true
   }
   return false
