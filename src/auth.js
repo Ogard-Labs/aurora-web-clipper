@@ -18,6 +18,27 @@ export function normalizeApiUrl(value) {
   return normalized || DEFAULT_API_URL
 }
 
+// The account session goes only to the AuroraCloud that issued it: each
+// session records that address (`apiUrl`) at sign-in, every refresh keeps it,
+// and every request made with it checks it first. A changed address in
+// Connection settings gets nothing; the person signs in again there. A session
+// saved before the clipper recorded the address has none, so it goes nowhere.
+export function sessionServes(session, apiUrl) {
+  return typeof session?.apiUrl === 'string' && session.apiUrl.trim() !== '' && normalizeApiUrl(session.apiUrl) === normalizeApiUrl(apiUrl)
+}
+
+export function sessionElsewhereMessage(apiUrl) {
+  return `Sign in again to use ${normalizeApiUrl(apiUrl)}. Your sign-in goes only to the address you signed in at.`
+}
+
+export class SessionElsewhereError extends Error {
+  constructor(apiUrl) {
+    super(sessionElsewhereMessage(apiUrl))
+    this.name = 'SessionElsewhereError'
+    this.code = 'SESSION_ELSEWHERE'
+  }
+}
+
 export async function signIn({ apiUrl, email, password, fetchImpl = fetch }) {
   try {
     const payload = await requestJson({
@@ -27,7 +48,7 @@ export async function signIn({ apiUrl, email, password, fetchImpl = fetch }) {
       body: { email, password },
       fetchImpl,
     })
-    return { status: 'signed_in', session: normalizeSession(payload) }
+    return { status: 'signed_in', session: normalizeSession(payload, apiUrl) }
   } catch (error) {
     if (error instanceof AuroraClipperApiError && error.status === 401 && error.payload?.mfaId) {
       return {
@@ -62,7 +83,7 @@ export async function exchangeOAuthCode({ apiUrl, provider, state, code, extensi
       body: { state, code, extensionVerifier },
       fetchImpl,
     })
-    return { status: 'signed_in', session: normalizeSession(payload) }
+    return { status: 'signed_in', session: normalizeSession(payload, apiUrl) }
   } catch (error) {
     if (error instanceof AuroraClipperApiError && error.status === 401 && error.payload?.mfaId) {
       return {
@@ -126,15 +147,15 @@ export async function verifyMfa({
     },
     fetchImpl,
   })
-  return normalizeSession(payload)
+  return normalizeSession(payload, apiUrl)
 }
 
 // Aurora rotates the refresh token on every refresh and treats a second use
 // of the old one as theft: after a 60-second grace it signs the user out on
 // every device. So concurrent callers share one refresh, a caller still
 // holding the old token gets the session that replaced it, and the helpers
-// below hand the new session to `onSession` (which saves it) before they do
-// anything else that could fail.
+// below hand the new session to `onSession(session, replaced)` (which saves
+// it) before they do anything else that could fail.
 const refreshesInFlight = new Map()
 const rotatedSessions = new Map()
 const ROTATED_SESSION_MEMORY_MS = 10 * 60 * 1000
@@ -147,7 +168,7 @@ export function refreshSession({ apiUrl, refreshToken, fetchImpl = fetch, now = 
   if (!pending) {
     pending = requestJson({ apiUrl, path: '/auth/refresh', method: 'POST', body: { refreshToken }, fetchImpl })
       .then((payload) => {
-        const session = normalizeSession(payload)
+        const session = normalizeSession(payload, apiUrl)
         rotatedSessions.set(key, { session, at: now() })
         return session
       })
@@ -158,24 +179,34 @@ export function refreshSession({ apiUrl, refreshToken, fetchImpl = fetch, now = 
 }
 
 // Runs `send` with the session; on 401 refreshes once, saves, and retries.
-// Its errors say they came from the account session.
+// A session from another AuroraCloud is never sent (sessionServes above). Its
+// errors say they came from the account session, and keep (not enumerable, so
+// never sent or stored with the error) the session last sent: its address and
+// refresh token. The worker then signs out only if that session is still the
+// one stored (background.js).
 async function withSession(options, send) {
+  const used = { session: options.session }
   try {
-    return await withSessionOnce(options, send)
+    return await withSessionOnce(options, send, used)
   } catch (error) {
-    if (error instanceof AuroraClipperApiError && error.credential === null) error.credential = 'session'
+    if (error instanceof AuroraClipperApiError) {
+      if (error.credential === null) error.credential = 'session'
+      if (!('sessionUsed' in error)) Object.defineProperty(error, 'sessionUsed', { value: { apiUrl: used.session?.apiUrl ?? null, refreshToken: typeof used.session?.refreshToken === 'string' ? used.session.refreshToken : null }, enumerable: false })
+    }
     throw error
   }
 }
 
-async function withSessionOnce({ apiUrl, session, onSession, fetchImpl }, send) {
+async function withSessionOnce({ apiUrl, session, onSession, fetchImpl }, send, used) {
+  if (session && !sessionServes(session, apiUrl)) throw new SessionElsewhereError(apiUrl)
   try {
     return { value: await send(session), session }
   } catch (error) {
     if (!(error instanceof AuroraClipperApiError) || error.status !== 401 || !session?.refreshToken) throw error
   }
   const refreshedSession = await refreshSession({ apiUrl, refreshToken: session.refreshToken, fetchImpl })
-  await onSession(refreshedSession)
+  used.session = refreshedSession
+  await onSession(refreshedSession, session)
   return { value: await send(refreshedSession), session: refreshedSession }
 }
 
@@ -265,7 +296,8 @@ async function requestJson({ apiUrl, path, method, body, form, token, fetchImpl 
   return payload
 }
 
-function normalizeSession(payload) {
+// `apiUrl`: the AuroraCloud that issued the session (sessionServes above).
+function normalizeSession(payload, apiUrl) {
   if (!payload?.accessToken || !payload?.refreshToken) {
     throw new AuroraClipperApiError('AuroraCloud did not return a refreshable session.', 500, payload ?? {})
   }
@@ -273,6 +305,7 @@ function normalizeSession(payload) {
     accessToken: payload.accessToken,
     refreshToken: payload.refreshToken,
     user: payload.user ?? null,
+    apiUrl: normalizeApiUrl(apiUrl),
   }
 }
 

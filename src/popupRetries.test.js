@@ -54,7 +54,7 @@ test('a waiting clip inside the time limit stays and can still be retried; nothi
 })
 
 test("Disconnect asks first, saying the waiting clips will be cleared, and clears them only when confirmed", async () => {
-  const session = { accessToken: 'session-access', refreshToken: 'session-refresh', user: { email: 'person@example.test' } }
+  const session = { accessToken: 'session-access', refreshToken: 'session-refresh', user: { email: 'person@example.test' }, apiUrl: sync.apiUrl }
   const retries = await withRetries(60_000, 'capture_a', 'capture_b')
   const popup = await loadExtension({ local: { ...paired, ...retries, session }, sync })
   const local = popup.chrome.storage.local.data
@@ -138,7 +138,7 @@ test('Disconnect asks again when another clip started waiting after it asked', a
 // too. Clips that still wait must then be clearable from what is on screen.
 for (const signedIn of [false, true]) {
   test(`with the pairing gone and clips still waiting, Clear waiting clips shows and clears them (${signedIn ? 'signed in' : 'not signed in'})`, async () => {
-    const session = { accessToken: 'session-access', refreshToken: 'session-refresh', user: { email: 'person@example.test' } }
+    const session = { accessToken: 'session-access', refreshToken: 'session-refresh', user: { email: 'person@example.test' }, apiUrl: sync.apiUrl }
     const { clipperCredentials: _pairing, ...retries } = await withRetries(60_000, 'capture_a')
     const popup = await loadExtension({ local: { ...retries, ...(signedIn ? { session } : {}) }, sync })
     assert.equal(popup.visible('clearRetries'), true)

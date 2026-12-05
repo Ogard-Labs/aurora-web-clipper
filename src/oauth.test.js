@@ -76,7 +76,7 @@ test('provider sign-in starts with the extension redirect, opens the provider, a
 
   assert.deepEqual(result, {
     status: 'signed_in',
-    session: { accessToken: 'access', refreshToken: 'refresh', user: { email: 'ada@example.com' } },
+    session: { accessToken: 'access', refreshToken: 'refresh', user: { email: 'ada@example.com' }, apiUrl: 'https://api.aurora.ink' },
   })
   assert.deepEqual(identity.calls, [{ url: 'https://accounts.google.com/o/oauth2/v2/auth?x=1', interactive: true }])
   assert.equal(requests.length, 2)

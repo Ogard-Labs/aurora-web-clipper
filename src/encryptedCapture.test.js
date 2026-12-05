@@ -6,6 +6,7 @@ import { openCaptureEnvelope, sealCapturePayload } from './captureEnvelope.js'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
 import { ClipperDisconnectedError, ClipperRetryGoneError, RETRY_MAX_AGE_MS, createClipperState } from './clipperState.js'
 import { ml_kem768 } from './vendor/noble/post-quantum/ml-kem.js'
+import { SessionElsewhereError } from './auth.js'
 
 // The worker's token memory lives in clipperApi.js for the whole file, and
 // the tests share refresh tokens such as aur_clip_r_test: a pairing one test
@@ -359,9 +360,19 @@ test('the pairing start, made with the account session, says hybrid-read; the ca
     return jsonResponse(200, { pairingCode: 'ABCD1234' })
   }
   const api = createClipperApi({ apiUrl, fetchImpl })
-  await api.startClipperPairing({ workspaceId, deviceId: 'device', deviceLabel: 'Clipper', exchangeSecret: 'secret', sessionToken: 'account-access' })
+  await api.startClipperPairing({ workspaceId, deviceId: 'device', deviceLabel: 'Clipper', exchangeSecret: 'secret', session: { accessToken: 'account-access', refreshToken: 'account-refresh', apiUrl } })
   await api.pollPairingExchange({ pairingCode: 'ABCD1234', exchangeSecret: 'secret' })
   assert.deepEqual(headers, [['/api/clipper/pairings', 'hybrid-read'], ['/api/clipper/pairings/ABCD1234/exchange', null]])
+})
+
+test('the pairing start never sends a session issued by another AuroraCloud, nor one with no address recorded (AUR-238)', async () => {
+  const sent = []
+  const api = createClipperApi({ apiUrl, fetchImpl: async (url) => { sent.push(url); return jsonResponse(200, { pairingCode: 'ABCD1234' }) } })
+  const input = { workspaceId, deviceId: 'device', deviceLabel: 'Clipper', exchangeSecret: 'secret' }
+  for (const session of [{ accessToken: 'account-access', refreshToken: 'account-refresh', apiUrl: 'https://aurora.example.test' }, { accessToken: 'account-access', refreshToken: 'account-refresh' }]) {
+    await assert.rejects(api.startClipperPairing({ ...input, session }), (error) => error instanceof SessionElsewhereError)
+  }
+  assert.deepEqual(sent, [])
 })
 
 // A waiting retry sealed to X25519 alone, as a clipper build from before
@@ -527,7 +538,7 @@ test('a request made with the capture token says so when it fails, its refresh i
   )
   const pairing = createClipperApi({ apiUrl, fetchImpl: async () => jsonResponse(401, { error: 'Session expired.' }) })
   await assert.rejects(
-    pairing.startClipperPairing({ workspaceId, deviceId: 'device', deviceLabel: 'Clipper', exchangeSecret: 'secret', sessionToken: 'account-access' }),
+    pairing.startClipperPairing({ workspaceId, deviceId: 'device', deviceLabel: 'Clipper', exchangeSecret: 'secret', session: { accessToken: 'account-access', refreshToken: 'account-refresh', apiUrl } }),
     (error) => error.status === 401 && error.credential === 'session',
   )
 })

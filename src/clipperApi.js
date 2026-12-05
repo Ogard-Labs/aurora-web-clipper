@@ -1,4 +1,4 @@
-import { CLIENT_CAPABILITIES } from './auth.js'
+import { CLIENT_CAPABILITIES, SessionElsewhereError, sessionServes } from './auth.js'
 import { ClipperDisconnectedError } from './clipperState.js'
 
 // `credential` says which credential the failed request was made with:
@@ -236,12 +236,16 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
   }
 
   return {
+    // Made with the account session (`input.session`), which goes only to the
+    // AuroraCloud that issued it (sessionServes in auth.js).
     async startClipperPairing(input) {
+      if (input.session && !sessionServes(input.session, normalizedApiUrl)) throw new SessionElsewhereError(normalizedApiUrl)
       if (!await requestClipperApiOriginPermission(normalizedApiUrl, permissionsApi)) throw new ClipperApiError('Allow the configured AuroraCloud origin before pairing this clipper.', 403)
-      // Made with the account session, so it says hybrid-read as every account-session request does (auth.js).
-      const headers = input.sessionToken ? { 'X-Aurora-Client-Capabilities': CLIENT_CAPABILITIES } : {}
-      return request('/api/clipper/pairings', { method: 'POST', headers, body: JSON.stringify({ workspaceId: input.workspaceId, deviceId: input.deviceId, deviceLabel: input.deviceLabel, exchangeSecret: input.exchangeSecret }) }, input.sessionToken)
-        .catch((error) => { throw input.sessionToken ? madeWith('session', error) : error })
+      const sessionToken = input.session?.accessToken
+      // It says hybrid-read, as every account-session request does (auth.js).
+      const headers = sessionToken ? { 'X-Aurora-Client-Capabilities': CLIENT_CAPABILITIES } : {}
+      return request('/api/clipper/pairings', { method: 'POST', headers, body: JSON.stringify({ workspaceId: input.workspaceId, deviceId: input.deviceId, deviceLabel: input.deviceLabel, exchangeSecret: input.exchangeSecret }) }, sessionToken)
+        .catch((error) => { throw sessionToken ? madeWith('session', error) : error })
     },
     pollPairingExchange(input) {
       return request(`/api/clipper/pairings/${encodeURIComponent(input.pairingCode)}/exchange`, { method: 'POST', body: JSON.stringify({ exchangeSecret: input.exchangeSecret }) })

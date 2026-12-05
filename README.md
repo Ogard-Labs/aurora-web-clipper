@@ -144,11 +144,16 @@ pages, and protected store pages cannot be captured.
 manifest `key`, which gives the extension a fixed ID. The browser treats it as
 a new extension once, so sign in and pair again. The old entry under
 **Authorized clippers** in Aurora is no longer used and can be revoked. Later
-updates keep the session as before.
+updates keep the session as before, except the first release that records
+which API URL issued the sign-in: it asks you to sign in once more, because
+the clipper sends a sign-in only to the address that issued it.
 
 ## Sign out or uninstall
 
 Select **Sign out** in the popup to delete the locally stored Aurora session.
+If the popup asks you to sign in again because the API URL changed, select
+**Remove earlier sign-in** to delete the session stored for the earlier
+address.
 The API URL and Workspace ID remain so the extension can be reconnected easily.
 Removing the extension deletes its local session from that browser profile.
 Connection settings use browser sync and may exist in another synced profile;
