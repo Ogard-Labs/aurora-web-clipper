@@ -35,8 +35,9 @@ function madeWith(credential, error, used = null) {
 const clipperRefreshesInFlight = new Map()
 const rotatedClipperTokens = new Map()
 const ROTATED_TOKENS_MEMORY_MS = 10 * 60 * 1000
-// Counts the times the memory was forgotten, so a refresh still out when the
-// pairing ended doesn't put its tokens back.
+// Counts the times the memory was forgotten. An API made before the pairing
+// ended holds that pairing's tokens, so its refreshes, out then or started
+// after, don't put tokens back.
 let forgotten = 0
 
 // The replacing tokens are kept no longer than needed: an entry past the limit
@@ -84,6 +85,7 @@ export async function requestClipperApiOriginPermission(apiUrl, permissionsApi =
 export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permissionsApi, onCredentials, onAuthorizationStale } = {}) {
   const normalizedApiUrl = normalizeClipperApiUrl(apiUrl)
   let currentCredentials = credentials
+  const madeAfter = forgotten
 
   async function request(path, init = {}, token) {
     const headers = new Headers(init.headers)
@@ -102,12 +104,11 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
     if (!tokens) {
       let pending = clipperRefreshesInFlight.get(key)
       if (!pending) {
-        const startedAfter = forgotten
         pending = request('/api/clipper/token/refresh', { method: 'POST', body: JSON.stringify({ refreshToken: currentCredentials.refreshToken }) })
           .then((response) => {
             if (typeof response.accessToken !== 'string' || typeof response.refreshToken !== 'string') throw new ClipperApiError('AuroraCloud returned invalid clipper credentials.', 500, response, 'clipper')
             const next = { accessToken: response.accessToken, refreshToken: response.refreshToken }
-            if (startedAfter === forgotten) rememberRotated(key, next)
+            if (madeAfter === forgotten) rememberRotated(key, next)
             return next
           })
           .finally(() => clipperRefreshesInFlight.delete(key))

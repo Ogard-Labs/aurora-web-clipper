@@ -99,7 +99,7 @@ async function showLastCapture() {
   const { lastCapture } = await chrome.storage.session.get({ lastCapture: null }); await chrome.storage.session.remove('lastCapture')
   try { const tab = await activeTabId(); if (tab) await chrome.action.setBadgeText({ tabId: tab, text: '' }) } catch { /* no tab */ }
   const last = freshLastCapture(lastCapture); if (!last || busy) return
-  if (last.ok) showSaved(last.notice ? `${last.message} ${last.notice}` : last.message, last.objectId, last.apiUrl); else if (capturePairingRefused(last)) showPairingEnded(); else setStatus(last.message, 'error')
+  if (last.ok) showSaved(last.notice ? `${last.message} ${last.notice}` : last.message, last.objectId, last.apiUrl); else if (capturePairingRefused(last)) { await reloadCaptureState(); showPairingEnded() } else setStatus(last.message, 'error')
 }
 async function activeTabId() { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return tab?.id ?? null }
 
@@ -219,8 +219,10 @@ async function reloadCaptureState() {
 // request was out), encrypted capture is still on, and the popup says so
 // rather than AuroraCloud's refusal, which reads as if it were turned off.
 function showPairingEnded() {
+  // A clip saved under another client (another account paired this browser)
+  // can't be sent with the new pairing (RETRY_OTHER_PAIRING in capture.js).
+  if (currentCredentials) { setStatus(pairedAgainMessage({ waiting: pendingRetries.some((item) => item.context.clientId === currentCredentials.clientId) }), 'error'); return }
   const waiting = pendingRetries.length > 0
-  if (currentCredentials) { setStatus(pairedAgainMessage({ waiting }), 'error'); return }
   const signedIn = Boolean(currentSession?.accessToken && currentSession?.refreshToken)
   setStatus(pairingEndedMessage({ signedIn, waiting }), 'error'); if (signedIn) setStatusAction('Pair again', () => { setStatus(''); return handlePair() })
 }

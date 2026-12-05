@@ -44,7 +44,8 @@
   code in Aurora, then select **Retry pending capture** if a clip is waiting.
 - If the clipper says this browser was paired again while a clip was on its
   way, the new pairing is in place and encrypted capture is still on. There is
-  no need to disconnect: select **Retry pending capture**, or clip again.
+  no need to disconnect: select **Retry pending capture** if the clipper offers
+  it; otherwise clip again.
 - If the clipper says encrypted capture is paired with another API URL, the API
   URL in Connection settings was changed after pairing. The clipper sends its
   capture token only to the server it was paired with: set that URL again, or

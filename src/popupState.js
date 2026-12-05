@@ -31,9 +31,10 @@ export function pairingEndedMessage({ signedIn, waiting = false }) {
 }
 
 // The worker kept the pairing: this browser was paired again while the
-// refused request was out, so encrypted capture is still on.
+// refused request was out, so encrypted capture is still on. `waiting` is
+// whether a clip waits that the new pairing can send.
 export function pairedAgainMessage({ waiting = false } = {}) {
-  const sent = "The clip wasn't sent: this browser was paired again while it was on its way. Encrypted capture is still on"
+  const sent = "The clip wasn't sent: this browser was paired again while the clip was on its way. Encrypted capture is still on"
   return waiting ? `${sent}; use Retry pending capture.` : `${sent}. Clip it again.`
 }
 

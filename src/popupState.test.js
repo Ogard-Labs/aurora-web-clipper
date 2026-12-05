@@ -79,6 +79,6 @@ test('a worker that gives no answer asks for a reload, a real failure shows its 
 })
 
 test('a clip refused after this browser was paired again says encrypted capture is still on', () => {
-  assert.equal(pairedAgainMessage({ waiting: true }), "The clip wasn't sent: this browser was paired again while it was on its way. Encrypted capture is still on; use Retry pending capture.")
-  assert.equal(pairedAgainMessage(), "The clip wasn't sent: this browser was paired again while it was on its way. Encrypted capture is still on. Clip it again.")
+  assert.equal(pairedAgainMessage({ waiting: true }), "The clip wasn't sent: this browser was paired again while the clip was on its way. Encrypted capture is still on; use Retry pending capture.")
+  assert.equal(pairedAgainMessage(), "The clip wasn't sent: this browser was paired again while the clip was on its way. Encrypted capture is still on. Clip it again.")
 })
