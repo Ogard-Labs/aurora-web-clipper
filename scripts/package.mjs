@@ -1,4 +1,4 @@
-import archiver from 'archiver'
+import { ZipArchive } from 'archiver'
 import { createWriteStream } from 'node:fs'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { finished } from 'node:stream/promises'
@@ -66,7 +66,7 @@ async function fileContents(file) {
 }
 
 const output = createWriteStream(fileURLToPath(archivePath))
-const archive = archiver('zip', {
+const archive = new ZipArchive({
   forceLocalTime: false,
   store: true,
 })
