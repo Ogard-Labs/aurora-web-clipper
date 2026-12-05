@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import test from 'node:test'
-import { capturePath, chooseWorkspaceId, objectUrl, providerMarks, shouldStopPairingPoll, workspaceChoices, workspaceLoadProblem, workspaceOptionLabel } from './popupState.js'
+import { capturePath, chooseWorkspaceId, objectUrl, pairedAgainMessage, providerMarks, shouldStopPairingPoll, workspaceChoices, workspaceLoadProblem, workspaceOptionLabel } from './popupState.js'
 
 const futureExpiry = '2026-07-18T15:00:00.000Z'
 const now = Date.parse('2026-07-18T14:00:00.000Z')
@@ -76,4 +76,9 @@ test('every sign-in provider has a logo file, and Apple and GitHub follow the th
 test('a worker that gives no answer asks for a reload, a real failure shows its reason', () => {
   assert.deepEqual(workspaceLoadProblem(undefined), { message: 'The clipper was updated. Press Reload on its card in Chrome to finish.', reload: true })
   assert.deepEqual(workspaceLoadProblem({ ok: false, error: 'AuroraCloud returned HTTP 500.' }), { message: "Couldn't load your workspaces: AuroraCloud returned HTTP 500.", reload: false })
+})
+
+test('a clip refused after this browser was paired again says encrypted capture is still on', () => {
+  assert.equal(pairedAgainMessage({ waiting: true }), "The clip wasn't sent: this browser was paired again while it was on its way. Encrypted capture is still on; use Retry pending capture.")
+  assert.equal(pairedAgainMessage(), "The clip wasn't sent: this browser was paired again while it was on its way. Encrypted capture is still on. Clip it again.")
 })

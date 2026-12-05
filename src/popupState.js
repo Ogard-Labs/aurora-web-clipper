@@ -30,6 +30,13 @@ export function pairingEndedMessage({ signedIn, waiting = false }) {
   return signedIn ? `${ended} You're still signed in. Pair this browser again${retry}.` : `${ended} Sign in and pair this browser again${retry}.`
 }
 
+// The worker kept the pairing: this browser was paired again while the
+// refused request was out, so encrypted capture is still on.
+export function pairedAgainMessage({ waiting = false } = {}) {
+  const sent = "The clip wasn't sent: this browser was paired again while it was on its way. Encrypted capture is still on"
+  return waiting ? `${sent}; use Retry pending capture.` : `${sent}. Clip it again.`
+}
+
 export function shouldStopPairingPoll(error, expiresAt, now = Date.now()) {
   if (Date.parse(expiresAt) <= now) return true
   return error?.status === 400 || error?.status === 403

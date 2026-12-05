@@ -741,3 +741,9 @@ test('the 403 cleanup forgets the replaced tokens it remembered (AUR-219)', asyn
   assert.equal('clipperCredentials' in storage.data, false)
   assert.equal(rememberedClipperTokenCount(), 0)
 })
+
+test('a refused refresh says which refresh token it was made with (AUR-219)', async () => {
+  const fetchImpl = async () => jsonResponse(401, { error: 'Invalid clipper refresh token.' })
+  const api = createClipperApi({ apiUrl, credentials: holding('aur_clip_r_direct'), fetchImpl })
+  await assert.rejects(api.refreshClipperCredential(), (error) => error.status === 401 && error.credential === 'clipper' && error.refreshTokenUsed === 'aur_clip_r_direct')
+})

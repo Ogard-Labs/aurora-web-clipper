@@ -35,6 +35,9 @@ function madeWith(credential, error, used = null) {
 const clipperRefreshesInFlight = new Map()
 const rotatedClipperTokens = new Map()
 const ROTATED_TOKENS_MEMORY_MS = 10 * 60 * 1000
+// Counts the times the memory was forgotten, so a refresh still out when the
+// pairing ended doesn't put its tokens back.
+let forgotten = 0
 
 // The replacing tokens are kept no longer than needed: an entry past the limit
 // goes the next time the memory is used, and all of it when the pairing ends.
@@ -52,6 +55,7 @@ function rotatedFor(key) {
 }
 
 export function forgetClipperTokens() {
+  forgotten += 1
   rotatedClipperTokens.clear()
 }
 
@@ -98,18 +102,19 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
     if (!tokens) {
       let pending = clipperRefreshesInFlight.get(key)
       if (!pending) {
+        const startedAfter = forgotten
         pending = request('/api/clipper/token/refresh', { method: 'POST', body: JSON.stringify({ refreshToken: currentCredentials.refreshToken }) })
           .then((response) => {
             if (typeof response.accessToken !== 'string' || typeof response.refreshToken !== 'string') throw new ClipperApiError('AuroraCloud returned invalid clipper credentials.', 500, response, 'clipper')
             const next = { accessToken: response.accessToken, refreshToken: response.refreshToken }
-            rememberRotated(key, next)
+            if (startedAfter === forgotten) rememberRotated(key, next)
             return next
           })
           .finally(() => clipperRefreshesInFlight.delete(key))
         clipperRefreshesInFlight.set(key, pending)
       }
       // Labelled here as well, for a caller that awaits the refresh itself.
-      tokens = await pending.catch((error) => { throw madeWith('clipper', error) })
+      tokens = await pending.catch((error) => { throw madeWith('clipper', error, currentCredentials) })
     }
     currentCredentials = { ...currentCredentials, ...tokens }
     await onCredentials?.(currentCredentials)
