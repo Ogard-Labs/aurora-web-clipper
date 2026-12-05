@@ -202,8 +202,9 @@ async function reloadCaptureState() {
 async function loadRetries() {
   const response = await chrome.runtime.sendMessage({ type: 'AURORA_EXPIRE_RETRIES' }).catch(() => null)
   pendingRetries = await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures()
-  const message = expiredRetriesMessage(response?.ok ? response.dropped : 0)
-  if (message) { form.retryNotice.textContent = message; setVisible(form.retryNotice, true) }
+  const dropped = response?.ok ? response.dropped : 0
+  const message = expiredRetriesMessage(dropped)
+  if (message) { form.retryNotice.textContent = message; setVisible(form.retryNotice, true); void chrome.runtime.sendMessage({ type: 'AURORA_RETRIES_NOTICE_SHOWN', count: dropped }).catch(() => {}) }
 }
 
 function hideRetryNotice() { form.retryNotice.textContent = ''; setVisible(form.retryNotice, false) }
@@ -233,7 +234,7 @@ async function disconnect(expectedCaptureIds) {
     let response = await chrome.runtime.sendMessage({ type: 'AURORA_DISCONNECT', expectedCaptureIds }).catch(() => undefined)
     if (response === undefined) response = { ok: true, ...await createClipperState({ storage: chrome.storage.local }).disconnect({ expectedCaptureIds }) }
     if (!response?.ok) throw new Error(response?.error || "Couldn't disconnect this browser.")
-    if (!response.disconnected) { setBusy(false); askToDisconnect(response.waiting); return }
+    if (!response.disconnected) { pendingRetries = await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures(); setBusy(false); askToDisconnect(response.waiting); return }
     currentCredentials = null; authorizations = {}; pendingRetries = []; hideRetryNotice(); populateWorkspacePicker()
     setStatus(disconnectedMessage(response.cleared, { paired }), 'success')
   } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
@@ -242,7 +243,7 @@ async function disconnect(expectedCaptureIds) {
 function showSaved(message, objectId, apiUrl = form.apiUrl.value) { setStatus(message, 'success'); if (objectId) setStatusAction('Open in Aurora', () => chrome.tabs.create({ url: objectUrl(apiUrl, objectId) })) }
 
 async function retryCapture() {
-  try { setBusy(true); setBusyStatus('Retrying encrypted capture...'); const response = await chrome.runtime.sendMessage({ type: 'AURORA_RETRY_CAPTURE' }); await reloadCaptureState(); if (!response?.ok) throw new Error(response?.error || 'Retry failed.'); if (!response.captureId) { setStatus('No clip is waiting to be sent.'); return } setStatus(encryptedCaptureSuccessMessage(), 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
+  try { setBusy(true); setBusyStatus('Retrying encrypted capture...'); const response = await chrome.runtime.sendMessage({ type: 'AURORA_RETRY_CAPTURE' }); await reloadCaptureState(); if (response?.code === 'CLIPPER_RETRY_GONE') { setStatus(form.retryNotice.textContent ? '' : response.error); return } if (!response?.ok) throw new Error(response?.error || 'Retry failed.'); if (!response.captureId) { setStatus('No clip is waiting to be sent.'); return } setStatus(encryptedCaptureSuccessMessage(), 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
 }
 
 async function clip(mode) {
@@ -258,7 +259,7 @@ async function clip(mode) {
   } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
 }
 
-form.signIn.addEventListener('click', handleSignIn); form.statusAction.addEventListener('click', () => statusActionHandler?.()); form.signOut.addEventListener('click', () => clearSession()); form.pairClipper.addEventListener('click', handlePair); form.requestEmailCode.addEventListener('click', handleMfaEmail); form.verifyMfa.addEventListener('click', handleMfaVerify); form.cancelMfa.addEventListener('click', () => { pendingMfa = null; form.mfaCode.value = ''; void chrome.storage.session.remove('pendingMfa'); render() }); for (const button of clipButtons) button.addEventListener('click', () => clip(button.dataset.mode)); form.duplicateOpen.addEventListener('click', () => chrome.tabs.create({ url: objectUrl(form.apiUrl.value, duplicateId) })); form.retryCapture.addEventListener('click', retryCapture); form.openAurora.addEventListener('click', () => chrome.tabs.create({ url: appUrl() })); form.cancelPairing.addEventListener('click', async () => { pendingPairing = null; if (pairingTimer) clearTimeout(pairingTimer); pairingTimer = null; await chrome.storage.local.remove('pendingClipperPairing'); render() }); form.signOutReady.addEventListener('click', () => { void confirmDisconnect() }); form.clearRetries.addEventListener('click', () => { void confirmDisconnect() }); form.workspaceSelect.addEventListener('change', () => { form.workspaceId.value = form.workspaceSelect.value; void chrome.storage.sync.set({ workspaceId: form.workspaceId.value }); render(); void findDuplicate() });
+form.signIn.addEventListener('click', handleSignIn); form.statusAction.addEventListener('click', () => statusActionHandler?.()); form.signOut.addEventListener('click', () => clearSession()); form.pairClipper.addEventListener('click', handlePair); form.requestEmailCode.addEventListener('click', handleMfaEmail); form.verifyMfa.addEventListener('click', handleMfaVerify); form.cancelMfa.addEventListener('click', () => { pendingMfa = null; form.mfaCode.value = ''; void chrome.storage.session.remove('pendingMfa'); render() }); for (const button of clipButtons) button.addEventListener('click', () => clip(button.dataset.mode)); form.duplicateOpen.addEventListener('click', () => chrome.tabs.create({ url: objectUrl(form.apiUrl.value, duplicateId) })); form.retryCapture.addEventListener('click', retryCapture); form.openAurora.addEventListener('click', () => chrome.tabs.create({ url: appUrl() })); form.cancelPairing.addEventListener('click', async () => { pendingPairing = null; if (pairingTimer) clearTimeout(pairingTimer); pairingTimer = null; await chrome.storage.local.remove('pendingClipperPairing'); render() }); form.signOutReady.addEventListener('click', () => { void confirmDisconnect().catch((error) => setStatus(error.message || String(error), 'error')) }); form.clearRetries.addEventListener('click', () => { void confirmDisconnect().catch((error) => setStatus(error.message || String(error), 'error')) }); form.workspaceSelect.addEventListener('change', () => { form.workspaceId.value = form.workspaceSelect.value; void chrome.storage.sync.set({ workspaceId: form.workspaceId.value }); render(); void findDuplicate() });
 // A provider sign-in finishes in the background; pick up its session if the popup is still open.
 chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && changes.session) { currentSession = validSession(changes.session.newValue); render() } if (area === 'session' && changes.pendingMfa) { pendingMfa = changes.pendingMfa.newValue?.mfaId ? changes.pendingMfa.newValue : null; render() } })
 loadSettings().catch((error) => setStatus(error.message || String(error), 'error'))

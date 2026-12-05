@@ -240,3 +240,38 @@ test('a clip drops an expired waiting clip before it starts', async () => {
   assert.equal(popup.chrome.storage.local.data.clipperRetriesDropped, 1)
   assert.deepEqual(popup.chrome.storage.local.data.clipperRetryCaptures.map((item) => item.context.captureId).includes('capture_old'), false)
 })
+
+test('the expiry notice shows again if the popup could not say it; once said, it is not said again', async () => {
+  const retries = await withRetries(RETRY_MAX_AGE_MS + 1000, 'capture_a')
+  // This popup closes before it can tell the worker it showed the notice.
+  const closing = await loadExtension({ local: { ...paired, ...retries }, sync, onMessage: async (message) => (message.type === 'AURORA_RETRIES_NOTICE_SHOWN' ? { ok: true } : undefined) })
+  assert.equal(closing.visible('retryNotice'), true)
+  const next = await loadExtension({ local: closing.chrome.storage.local.data, sync })
+  assert.equal(next.element('retryNotice').textContent, "1 clip that couldn't be sent waited more than 7 days, so it was removed from this browser.")
+  await settle()
+  const after = await loadExtension({ local: next.chrome.storage.local.data, sync })
+  assert.equal(after.visible('retryNotice'), false)
+})
+
+test('Retry pending capture for a clip that expired while it was being sent says it once, through the notice', async () => {
+  const retries = await withRetries(60_000, 'capture_a')
+  const popup = await loadExtension({ local: { ...paired, ...retries }, sync, onMessage: async (message) => (message.type === 'AURORA_RETRY_CAPTURE' ? { ok: false, error: "This clip waited more than 7 days, so it was removed from this browser and not sent.", code: 'CLIPPER_RETRY_GONE' } : undefined) })
+  // What the worker did meanwhile: the clip crossed the limit mid-send and was dropped and counted.
+  const local = popup.chrome.storage.local.data
+  delete local.clipperRetryCaptures
+  local.clipperRetriesDropped = 1
+  await popup.element('retryCapture').click()
+  assert.equal(popup.element('retryNotice').textContent, "1 clip that couldn't be sent waited more than 7 days, so it was removed from this browser.")
+  assert.equal(popup.statusText(), '', 'not said a second time as an error')
+})
+
+test('when Disconnect asks again, Retry pending capture shows only if a clip still waits', async () => {
+  const retries = await withRetries(60_000, 'capture_a')
+  const popup = await loadExtension({ local: { ...paired, ...retries }, sync })
+  await popup.element('signOutReady').click()
+  // The clip was sent while the question was open.
+  delete popup.chrome.storage.local.data.clipperRetryCaptures
+  await popup.element('statusAction').click()
+  assert.equal(popup.statusText(), 'Turn off encrypted capture in this browser? No clips are waiting to be sent.')
+  assert.equal(popup.visible('retryCapture'), false)
+})

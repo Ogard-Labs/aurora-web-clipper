@@ -277,8 +277,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // The popup asks when it opens and after each clip or retry: retries past
   // their time limit are dropped, and it says how many, once.
   if (message?.type === 'AURORA_EXPIRE_RETRIES' && fromPopup) {
-    expireRetries().then(() => retryState().takeDroppedCount())
+    expireRetries().then(() => retryState().peekDroppedCount())
       .then((dropped) => sendResponse({ ok: true, dropped }), (error) => sendResponse(errorResponse(error)))
+    return true
+  }
+  // The popup has shown that many; the next opening says only newer ones.
+  if (message?.type === 'AURORA_RETRIES_NOTICE_SHOWN' && fromPopup) {
+    retryState().acknowledgeDroppedCount(message.count)
+      .then(() => sendResponse({ ok: true }), (error) => sendResponse(errorResponse(error)))
     return true
   }
   // Clears only if the clips waiting are still the ones the person was told

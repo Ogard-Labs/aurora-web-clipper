@@ -514,7 +514,7 @@ test('a retry past the time limit is dropped, not sent, and the one behind it in
   assert.equal(result.captureId, fresh.context.captureId)
   assert.deepEqual(api.captures.map((body) => body.captureId), [fresh.context.captureId])
   assert.deepEqual(await createClipperState({ storage }).getPreparedCaptures(), [])
-  assert.equal(await createClipperState({ storage }).takeDroppedCount(), 1)
+  assert.equal(await createClipperState({ storage }).peekDroppedCount(), 1)
 })
 
 test('with only retries past the time limit, nothing is sent and nothing is left (AUR-218)', async () => {
@@ -710,5 +710,83 @@ test("a 403 for a pairing another one has replaced leaves the new pairing alone 
   }
   await assert.rejects(encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), /revoked/)
   assert.equal(storage.data.clipperCredentials.clientId, 'clipper_client_new')
+  assert.deepEqual(Object.keys(storage.data.clipperAuthorizations), [workspaceId])
+})
+
+test('a retry that passes the time limit while it is sealed again after a rotation says it expired, and is not sent again (AUR-218)', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(3)) } })
+  await olderBuildRetry(storage, 3)
+  await olderBuildRetry(storage, 3, 'capturebehind01')
+  const savedAt = storage.data.clipperRetryCaptures[0].savedAt
+  // Inside the limit for the expiry and the first send, past it when sealed again.
+  let reads = 0
+  const now = () => (reads++ < 2 ? savedAt : savedAt + RETRY_MAX_AGE_MS)
+  const api = stubClipperApi({ submits: ['rotated', 'stored'], currentKey: x25519Only(4) })
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, now }), /waited more than 7 days, so it was removed from this browser and not sent/)
+  assert.equal(api.captures.length, 1)
+  assert.equal(storage.data.clipperRetriesDropped, 1)
+})
+
+test('a retry that passes the time limit while its upgrade to both keys is saved says it expired, and is not sent (AUR-218)', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(bothKeys(3)) } })
+  await olderBuildRetry(storage, 3)
+  await olderBuildRetry(storage, 3, 'capturebehind01')
+  const savedAt = storage.data.clipperRetryCaptures[0].savedAt
+  let reads = 0
+  const now = () => (reads++ < 1 ? savedAt : savedAt + RETRY_MAX_AGE_MS)
+  const api = stubClipperApi({ submits: ['stored'], currentKey: bothKeys(3) })
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, now }), /waited more than 7 days, so it was removed from this browser and not sent/)
+  assert.deepEqual(api.captures, [])
+})
+
+test('a retry saved under another client is not sent or sealed again with this pairing, and moves behind the others (AUR-218)', async () => {
+  const storage = memoryStorage({ clipperCredentials: { ...credentials, clientId: 'otherclient0001' }, clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(3)) } })
+  const state = createClipperState({ storage })
+  const envelope = await sealCapturePayload({ ...vector.payload, captureId: 'capture00000071' }, vector.recipient.publicKey, { ...vector.context, clientId: 'otherclient0001', captureId: 'capture00000071', generation: 3, version: 1 })
+  await state.savePreparedCapture({ context: { apiUrl, workspaceId, clientId: 'otherclient0001', captureId: 'capture00000071', generation: 3 }, envelope, receipt: null, plaintext: { ...vector.payload, captureId: 'capture00000071' } })
+  // Another Aurora account paired this browser since.
+  await storage.set({ clipperCredentials: credentials })
+  await olderBuildRetry(storage, 3, 'capture00000072')
+  const api = stubClipperApi({ submits: ['rotated'], currentKey: x25519Only(4) })
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), (error) => error.code === 'RETRY_OTHER_PAIRING')
+  assert.deepEqual(api.captures, [])
+  assert.deepEqual((await state.getPreparedCaptures()).map((item) => item.context.captureId), ['capture00000072', 'capture00000071'])
+})
+
+test('a clip whose first send is out while the same person pairs again saves nothing and sends nothing more (AUR-218)', async () => {
+  const before = { ...credentials, pairingId: 'pairing-before' }
+  const after = { ...credentials, accessToken: 'aur_clip_a_after', refreshToken: 'aur_clip_r_after', pairingId: 'pairing-after' }
+  const storage = memoryStorage({ clipperCredentials: before, clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
+  const api = stubClipperApi({ submits: ['stored'], currentKey: x25519Only(2) })
+  let sends = 0
+  const fetchImpl = async (url, init = {}) => {
+    if (url.endsWith('/captures') && init.method === 'POST' && (sends += 1) === 1) {
+      // Disconnect, then the same person pairs again: same client, new pairing.
+      await createClipperState({ storage }).disconnect()
+      await storage.set({ clipperCredentials: after, clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(2)) } })
+      return jsonResponse(409, { code: 'CAPTURE_KEY_ROTATED' })
+    }
+    return api.fetchImpl(url, init)
+  }
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: before, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), ClipperDisconnectedError)
+  assert.equal(sends, 1)
+  assert.equal('clipperRetryCaptures' in storage.data, false)
+  assert.equal('clipperRetryPayloadKey' in storage.data, false)
+  assert.deepEqual(storage.data.clipperCredentials, after)
+})
+
+test('a 403 for the pairing the same person replaced leaves the new pairing alone (AUR-218)', async () => {
+  const before = { ...credentials, pairingId: 'pairing-before' }
+  const after = { ...credentials, accessToken: 'aur_clip_a_after', refreshToken: 'aur_clip_r_after', pairingId: 'pairing-after' }
+  const storage = memoryStorage({ clipperCredentials: before, clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
+  const fetchImpl = async (url, init = {}) => {
+    if (url.endsWith('/captures') && init.method === 'POST') {
+      await storage.set({ clipperCredentials: after })
+      return jsonResponse(403, { error: 'Clipper authorization was revoked.' })
+    }
+    throw new Error(`Unexpected fetch call to ${url}`)
+  }
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: before, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), /revoked/)
+  assert.deepEqual(storage.data.clipperCredentials, after)
   assert.deepEqual(Object.keys(storage.data.clipperAuthorizations), [workspaceId])
 })

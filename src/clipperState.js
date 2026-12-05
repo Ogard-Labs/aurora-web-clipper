@@ -44,16 +44,28 @@ export class ClipperRetryGoneError extends Error {
   constructor(expired = false) {
     super(expired
       ? `This clip waited more than ${RETRY_MAX_AGE_DAYS} days, so it was removed from this browser and not sent.`
-      : 'This clip is no longer waiting to be sent, so it was not sent again.')
+      : 'This clip is no longer waiting to be sent.')
     this.name = 'ClipperRetryGoneError'
     this.code = 'CLIPPER_RETRY_GONE'
   }
 }
 
-async function storedClientId(storage) {
+// A pairing is its client and a random pairing ID made when it completes.
+// AuroraCloud keeps the client ID when the same person pairs this browser
+// again, so only the pairing ID tells the new pairing from the one a clip in
+// progress started under. A token refresh keeps it. Credentials saved by an
+// older build have none, and match only credentials that have none either.
+function samePairing(stored, expected) {
+  return Boolean(stored) && typeof stored.clientId === 'string' && stored.clientId === expected?.clientId && (stored.pairingId ?? null) === (expected?.pairingId ?? null)
+}
+
+async function storedPairing(storage) {
   const current = await storage.get([CREDENTIALS_KEY])
-  const clientId = record(current[CREDENTIALS_KEY])?.clientId
-  return typeof clientId === 'string' ? clientId : null
+  return record(current[CREDENTIALS_KEY])
+}
+
+function newPairingId() {
+  return b64encode(crypto.getRandomValues(new Uint8Array(16)))
 }
 
 function b64encode(bytes) {
@@ -163,7 +175,7 @@ export function createClipperState({ storage, now = () => Date.now() }) {
       if (!exchange?.authorization?.clientId || !exchange.authorization.workspaceId) throw new Error('CLIPPER_PAIRING_INVALID')
       if (!String(exchange.accessToken).startsWith('aur_clip_a_') || !String(exchange.refreshToken).startsWith('aur_clip_r_')) throw new Error('CLIPPER_CREDENTIALS_INVALID')
       await storage.remove('session')
-      const credentials = { clientId: exchange.authorization.clientId, accessToken: exchange.accessToken, refreshToken: exchange.refreshToken }
+      const credentials = { clientId: exchange.authorization.clientId, accessToken: exchange.accessToken, refreshToken: exchange.refreshToken, pairingId: newPairingId() }
       const current = await storage.get([AUTHORIZATIONS_KEY])
       const authorizations = record(current[AUTHORIZATIONS_KEY]) || {}
       await storage.set({ [CREDENTIALS_KEY]: credentials, [SETTINGS_KEY]: { apiUrl: exchange.apiUrl, deviceId: exchange.deviceId || null, deviceLabel: exchange.deviceLabel || null }, [AUTHORIZATIONS_KEY]: { ...authorizations, [exchange.authorization.workspaceId]: { workspaceId: exchange.authorization.workspaceId, captureKey: exchange.captureKey, limits: exchange.limits } } })
@@ -174,27 +186,30 @@ export function createClipperState({ storage, now = () => Date.now() }) {
     // the request instead of bringing the old pairing back.
     saveCredentials(credentials) {
       return serially(async () => {
-        if (await storedClientId(storage) !== credentials?.clientId) throw new ClipperDisconnectedError()
+        if (!samePairing(await storedPairing(storage), credentials)) throw new ClipperDisconnectedError()
         await storage.set({ [CREDENTIALS_KEY]: credentials })
       })
     },
-    // The same for a workspace's capture key fetched again after a rotation.
-    saveAuthorization(workspaceId, authorization, clientId) {
+    // The same for a workspace's capture key fetched again after a rotation;
+    // `pairing` is the credentials the request was made with.
+    saveAuthorization(workspaceId, authorization, pairing) {
       return serially(async () => {
-        if (await storedClientId(storage) !== clientId) throw new ClipperDisconnectedError()
+        if (!samePairing(await storedPairing(storage), pairing)) throw new ClipperDisconnectedError()
         const current = await storage.get([AUTHORIZATIONS_KEY])
         await storage.set({ [AUTHORIZATIONS_KEY]: { ...(record(current[AUTHORIZATIONS_KEY]) || {}), [workspaceId]: authorization } })
       })
     },
-    // `resealing` marks a waiting retry sealed again before it is sent. It is
-    // saved only while it still waits: once sent, dropped by the expiry, or
-    // past the time limit, it is not saved or sent again (ClipperRetryGoneError).
-    savePreparedCapture({ context, envelope, receipt = null, plaintext, resealing = false }) {
+    // `pairing` is the credentials the clip was made with. `resealing` marks a
+    // waiting retry sealed again before it is sent. It is saved only while it
+    // still waits: once sent, dropped by the expiry, or past the time limit,
+    // it is not saved or sent again (ClipperRetryGoneError).
+    savePreparedCapture({ context, envelope, receipt = null, plaintext, resealing = false, pairing = { clientId: context?.clientId } }) {
       if (!validContext(context) || !validEnvelope(envelope)) return Promise.reject(new Error('CLIPPER_CAPTURE_INVALID'))
       return serially(async () => {
         // A clip that reaches its save after Disconnect, or after another
         // pairing replaced its own, keeps nothing.
-        if (await storedClientId(storage) !== context.clientId) throw new ClipperDisconnectedError()
+        const stored = await storedPairing(storage)
+        if (!samePairing(stored, pairing) || stored.clientId !== context.clientId) throw new ClipperDisconnectedError()
         const previous = await readRetries(storage)
         const index = previous.findIndex((item) => item.context.captureId === context.captureId)
         if (resealing) await stillWaiting(storage, previous, index, now())
@@ -214,9 +229,9 @@ export function createClipperState({ storage, now = () => Date.now() }) {
     // still stored and it still waits. A request already on its way can't be
     // called back, so Disconnect clears the clips; it can't promise that one
     // being sent at that moment doesn't arrive.
-    checkRetryCanBeSent(captureId, clientId) {
+    checkRetryCanBeSent(captureId, pairing) {
       return serially(async () => {
-        if (await storedClientId(storage) !== clientId) throw new ClipperDisconnectedError()
+        if (!samePairing(await storedPairing(storage), pairing)) throw new ClipperDisconnectedError()
         const captures = await readRetries(storage)
         await stillWaiting(storage, captures, captures.findIndex((item) => item.context.captureId === captureId), now())
       })
@@ -224,9 +239,9 @@ export function createClipperState({ storage, now = () => Date.now() }) {
     // AuroraCloud refused this pairing for a workspace (403): its credentials
     // and that workspace's authorization go, but only if the pairing the
     // request was made with is still the stored one.
-    dropRefusedAuthorization(workspaceId, clientId) {
+    dropRefusedAuthorization(workspaceId, pairing) {
       return serially(async () => {
-        if (await storedClientId(storage) !== clientId) return
+        if (!samePairing(await storedPairing(storage), pairing)) return
         const current = await storage.get([AUTHORIZATIONS_KEY])
         const authorizations = { ...(record(current[AUTHORIZATIONS_KEY]) || {}) }
         delete authorizations[workspaceId]
@@ -262,7 +277,7 @@ export function createClipperState({ storage, now = () => Date.now() }) {
     // stored clip, and the retry key once none is left. A retry without a
     // savedAt (from an older build) or with one in the future (the clock went
     // back) starts its wait now. Returns how many were dropped and adds them to
-    // the count the popup shows once (takeDroppedCount).
+    // the count the popup shows once (peekDroppedCount, acknowledgeDroppedCount).
     dropExpiredCaptures() {
       return serially(async () => {
         const current = await storage.get([RETRY_KEY])
@@ -284,13 +299,20 @@ export function createClipperState({ storage, now = () => Date.now() }) {
         return dropped
       })
     },
-    // How many retries expired since the popup last asked. Asking clears it,
-    // so the popup says it once.
-    takeDroppedCount() {
+    // How many retries expired that the popup hasn't said yet. The popup
+    // acknowledges the count once it has shown it, so a popup that closed
+    // before it could show it leaves the count for the next one.
+    async peekDroppedCount() {
+      const counted = await storage.get({ [RETRY_DROPPED_KEY]: 0 })
+      return Number.isSafeInteger(counted[RETRY_DROPPED_KEY]) && counted[RETRY_DROPPED_KEY] > 0 ? counted[RETRY_DROPPED_KEY] : 0
+    },
+    acknowledgeDroppedCount(shown) {
       return serially(async () => {
+        if (!Number.isSafeInteger(shown) || shown < 1) return
         const counted = await storage.get({ [RETRY_DROPPED_KEY]: 0 })
-        await storage.remove(RETRY_DROPPED_KEY)
-        return Number.isSafeInteger(counted[RETRY_DROPPED_KEY]) && counted[RETRY_DROPPED_KEY] > 0 ? counted[RETRY_DROPPED_KEY] : 0
+        const left = (Number.isSafeInteger(counted[RETRY_DROPPED_KEY]) ? counted[RETRY_DROPPED_KEY] : 0) - shown
+        if (left > 0) await storage.set({ [RETRY_DROPPED_KEY]: left })
+        else await storage.remove(RETRY_DROPPED_KEY)
       })
     },
     // Disconnect: the scoped credentials, the workspace authorizations, every

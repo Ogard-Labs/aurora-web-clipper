@@ -29,8 +29,10 @@ the active tab permission is granted.
   settings can follow the browser profile where extension sync is enabled.
 - `chrome.storage.local` stores the short-lived interactive session only while
   pairing, then stores scoped clipper credentials, authorization metadata, and
-  encrypted retry envelopes. Retry payloads are encrypted with a browser-local
-  key; the extension does not persist capture plaintext. A retry is removed
+  encrypted retry envelopes. A clip waiting to be sent is also kept as a copy
+  encrypted with a key stored beside it in this browser, so anyone who can read
+  this browser profile's extension storage could open it. The copy and the key
+  go when the clip is sent or cleared, or within an hour after 7 days. A retry is removed
   once it is sent, or within an hour after it has waited 7 days (or when the
   browser next starts, if it was closed then); the browser-local key is
   removed when no retry is left. The popup says how many clips were removed
