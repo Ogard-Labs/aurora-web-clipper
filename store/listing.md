@@ -49,7 +49,7 @@ You need an Aurora account. Sign in with email and password, or with Google, Git
 | Host `http://localhost/*`, `http://127.0.0.1/*` | Lets developers and self-hosters use a local Aurora server. |
 | Optional host `https://*/*` | Asked for only when the user enters a self-hosted Aurora API address, and only for that address. |
 
-**Remote code:** No. All code, including Mozilla Readability, is in the package.
+**Remote code:** No. All code, including Mozilla Readability and the noble ML-KEM-768 code that seals encrypted clips, is in the package.
 
 **Data usage** (the boxes to tick):
 

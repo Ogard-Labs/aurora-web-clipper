@@ -1,3 +1,5 @@
+import { CLIENT_CAPABILITIES } from './auth.js'
+
 export class ClipperApiError extends Error {
   constructor(message, status, payload = {}) {
     super(message)
@@ -71,7 +73,9 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
   return {
     async startClipperPairing(input) {
       if (!await requestClipperApiOriginPermission(normalizedApiUrl, permissionsApi)) throw new ClipperApiError('Allow the configured AuroraCloud origin before pairing this clipper.', 403)
-      return request('/api/clipper/pairings', { method: 'POST', body: JSON.stringify({ workspaceId: input.workspaceId, deviceId: input.deviceId, deviceLabel: input.deviceLabel, exchangeSecret: input.exchangeSecret }) }, input.sessionToken)
+      // Made with the account session, so it says hybrid-read as every account-session request does (auth.js).
+      const headers = input.sessionToken ? { 'X-Aurora-Client-Capabilities': CLIENT_CAPABILITIES } : {}
+      return request('/api/clipper/pairings', { method: 'POST', headers, body: JSON.stringify({ workspaceId: input.workspaceId, deviceId: input.deviceId, deviceLabel: input.deviceLabel, exchangeSecret: input.exchangeSecret }) }, input.sessionToken)
     },
     pollPairingExchange(input) {
       return request(`/api/clipper/pairings/${encodeURIComponent(input.pairingCode)}/exchange`, { method: 'POST', body: JSON.stringify({ exchangeSecret: input.exchangeSecret }) })
@@ -82,9 +86,13 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
       return Array.isArray(result.authorizations) ? result.authorizations : []
     },
     submitEncryptedCapture(input) {
+      // A version 2 envelope carries its ML-KEM-768 ciphertext as well.
+      const envelope = input.envelope.version === 2
+        ? { version: 2, ephemeralPublicKey: input.envelope.ephemeralPublicKey, kemCiphertext: input.envelope.kemCiphertext, ciphertext: input.envelope.ciphertext }
+        : { version: input.envelope.version, ephemeralPublicKey: input.envelope.ephemeralPublicKey, ciphertext: input.envelope.ciphertext }
       return scoped((token) => request(`/api/clipper/workspaces/${encodeURIComponent(input.workspaceId)}/captures`, {
         method: 'POST',
-        body: JSON.stringify({ captureId: input.captureId, generation: input.generation, envelopeVersion: input.envelopeVersion, envelope: { version: input.envelope.version, ephemeralPublicKey: input.envelope.ephemeralPublicKey, ciphertext: input.envelope.ciphertext } }),
+        body: JSON.stringify({ captureId: input.captureId, generation: input.generation, envelopeVersion: input.envelopeVersion, envelope }),
       }, token))
     },
     getCredentials: () => currentCredentials,

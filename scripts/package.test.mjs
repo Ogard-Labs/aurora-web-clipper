@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import path from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
@@ -77,6 +78,16 @@ test('release package uses the exact lexical public-file allowlist', async () =>
     'src/tiptapHtml.js',
     'src/vendor/Readability.LICENSE.md',
     'src/vendor/Readability.js',
+    'src/vendor/noble/curves/LICENSE',
+    'src/vendor/noble/curves/abstract/fft.js',
+    'src/vendor/noble/hashes/LICENSE',
+    'src/vendor/noble/hashes/_u64.js',
+    'src/vendor/noble/hashes/sha3.js',
+    'src/vendor/noble/hashes/utils.js',
+    'src/vendor/noble/post-quantum/LICENSE',
+    'src/vendor/noble/post-quantum/_crystals.js',
+    'src/vendor/noble/post-quantum/ml-kem.js',
+    'src/vendor/noble/post-quantum/utils.js',
   ])
 })
 
@@ -89,7 +100,7 @@ test('release package bytes use fixed platform-independent stored entries', asyn
   const firstArchive = await readFile(archiveUrl)
   const entries = readCentralDirectoryEntries(firstArchive)
 
-  assert.equal(entries.length, 28)
+  assert.equal(entries.length, 38)
   for (const entry of entries) {
     assert.equal(entry.compressionMethod, 0, `${entry.name} must use ZIP STORE`)
     assert.equal(entry.dosDate, 33, `${entry.name} must use 1980-01-01`)
@@ -107,6 +118,29 @@ test('release package bytes use fixed platform-independent stored entries', asyn
   const secondHash = sha256(await readFile(archiveUrl))
 
   assert.equal(secondHash, firstHash)
+})
+
+// The extension has no bundler: the worker and the popup load ES modules by
+// path, so a bare specifier or a module left out of the package breaks the
+// installed extension even when the tests pass against node_modules.
+test('every module the packaged extension imports is in the package, by a relative path', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  await execFileAsync(process.execPath, ['scripts/package.mjs'], { cwd: projectRoot })
+
+  const archivePath = `dist/auroradocs-web-clipper-${pkg.version}.zip`
+  const entries = (await execFileAsync('unzip', ['-Z1', archivePath], { cwd: projectRoot })).stdout.trim().split('\n')
+  const imports = []
+  for (const file of entries.filter((name) => name.endsWith('.js'))) {
+    const source = (await execFileAsync('unzip', ['-p', archivePath, file], { cwd: projectRoot, maxBuffer: 16 * 1024 * 1024 })).stdout
+    for (const match of source.matchAll(/^[ \t]*(?:import|export)\s[^'";]*?\sfrom\s*['"]([^'"]+)['"]|^[ \t]*import\s*['"]([^'"]+)['"]/gm)) {
+      const specifier = match[1] ?? match[2]
+      assert.match(specifier, /^\.\.?\//, `${file} imports ${specifier} by a bare specifier`)
+      const target = path.posix.join(path.posix.dirname(file), specifier)
+      assert.ok(entries.includes(target), `${file} imports ${target}, which is not in the package`)
+      imports.push(target)
+    }
+  }
+  assert.ok(imports.includes('src/vendor/noble/post-quantum/ml-kem.js'), 'the capture envelope loads the vendored ML-KEM-768')
 })
 
 test('the Chrome Web Store package is the release package without the manifest key', async () => {

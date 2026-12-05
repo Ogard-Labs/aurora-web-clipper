@@ -1,0 +1,3 @@
+# Vendored upstream code is kept byte for byte (see src/vendor/README.md), so
+# whitespace checks such as `git diff --check` skip it.
+src/vendor/noble/** -whitespace
