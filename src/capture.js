@@ -1,5 +1,5 @@
 import { createRecordWithSession, listWorkspacesWithSession, requestWithSession } from './auth.js'
-import { createClipperApi } from './clipperApi.js'
+import { ClipperApiError, createClipperApi } from './clipperApi.js'
 import { createClipperState } from './clipperState.js'
 import { captureEnvelopeVersionFor, sealCapturePayload } from './captureEnvelope.js'
 import { htmlNodesToBlocks } from './tiptapHtml.js'
@@ -393,10 +393,10 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
       next = await refreshAuthorization({ api, storage, workspaceId })
     } catch (refreshError) {
       // An unusable saved key kept nothing and sent nothing. If AuroraCloud
-      // can't be asked for the current key (offline), the popup says why the
-      // clip was not sent, not the network's own error; a clipper that is no
-      // longer approved still says so.
-      if (unusable && !(refreshError instanceof NotApprovedError)) throw error
+      // can't be reached for the current key (a network failure), the popup
+      // says why the clip was not sent, not the network's own error. An answer
+      // from AuroraCloud (no longer approved, revoked) is shown as it is.
+      if (unusable && !(refreshError instanceof ClipperApiError) && !(refreshError instanceof NotApprovedError)) throw error
       throw refreshError
     }
     context = { ...context, generation: next.captureKey.generation }
@@ -477,7 +477,11 @@ export async function retryPreparedCapture({ storage, credentials, fetchImpl = f
     const payload = await deferringIfFails(() => state.openPreparedPayload(prepared))
     const context = { ...prepared.context, generation: authorization.captureKey.generation }
     const envelope = await deferringIfFails(() => sealToCaptureKey(payload, authorization.captureKey, context))
-    await send(await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload }))
+    // Not saved (storage full): sent anyway. The stored copy for the old key
+    // stays until a send succeeds, and a resend is answered as a replay.
+    const resealed = await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload })
+      .catch(() => ({ ...prepared, context, envelope }))
+    await send(resealed)
   }
   await state.clearPreparedCapture(captureId)
   return { captureId }

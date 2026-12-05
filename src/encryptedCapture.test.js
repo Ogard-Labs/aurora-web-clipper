@@ -67,6 +67,7 @@ function stubClipperApi({ submits, currentKey, authorizations = null }) {
     }
     if (url === `${apiUrl}/api/clipper/authorizations`) {
       if (authorizations instanceof Error) throw authorizations
+      if (typeof authorizations === 'number') return jsonResponse(authorizations, { error: 'Clipper authorization was revoked.' })
       return jsonResponse(200, { authorizations: authorizations ?? [authorizationWith(currentKey)] })
     }
     throw new Error(`Unexpected fetch call to ${url}`)
@@ -226,6 +227,27 @@ test('a saved unusable key for a clipper that is no longer approved says so', as
   assert.deepEqual(api.captures, [])
 })
 
+test('a saved unusable key for a clipper AuroraCloud refuses (revoked) shows that answer, not the unusable-key message', async () => {
+  const storage = memoryStorage({ clipperCredentials: credentials })
+  const api = stubClipperApi({ submits: [], currentKey: null, authorizations: 403 })
+  await assert.rejects(
+    encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(outOfRangeKem(3)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }),
+    (error) => !(error instanceof UnusableCaptureKeyError) && error.status === 403,
+  )
+  assert.deepEqual(api.captures, [])
+})
+
+test('a server error on the send after a rotation that reads like the unusable-key message keeps the waiting copy', async () => {
+  const storage = memoryStorage()
+  const api = stubClipperApi({ submits: ['rotated', 'unusable-text'], currentKey: bothKeys(4) })
+  await assert.rejects(
+    encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(bothKeys(3)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }),
+    (error) => !(error instanceof UnusableCaptureKeyError) && error.status === 400,
+  )
+  const left = await createClipperState({ storage }).getPreparedCaptures()
+  assert.deepEqual(left.map((item) => [item.context.captureId, item.context.generation, item.envelope.version]), [[api.captures[1].captureId, 4, 2]])
+})
+
 test('a server error that reads like the unusable-key message is not taken for it: the capture waits for a retry', async () => {
   const storage = memoryStorage()
   const api = stubClipperApi({ submits: ['unusable-text'], currentKey: bothKeys(3) })
@@ -357,6 +379,25 @@ test('a waiting version 1 retry sealed again to both keys is still sent when the
   assert.deepEqual([api.captures[0].envelopeVersion, api.captures[0].envelope.version], [2, 2])
   assert.deepEqual(await openSubmitted(api.captures[0]), vector.payload)
   assert.deepEqual(await createClipperState({ storage }).getPreparedCaptures(), [])
+})
+
+test('a retry sealed again after a rotation is still sent when it cannot be saved', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(3)) } })
+  await olderBuildRetry(storage, 3, 'capture00000031')
+  await olderBuildRetry(storage, 3, 'capture00000032')
+  const api = stubClipperApi({ submits: ['rotated', 'stored'], currentKey: bothKeys(4) })
+  // Saving the retry sealed for generation 4 fails (storage full): it goes anyway.
+  const set = storage.set.bind(storage)
+  storage.set = async (values) => {
+    if ('clipperRetryCaptures' in values && values.clipperRetryCaptures.some((item) => item.context.generation === 4)) throw new Error('QUOTA_BYTES quota exceeded')
+    return set(values)
+  }
+
+  const result = await retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl })
+  assert.equal(result.captureId, 'capture00000031')
+  assert.deepEqual(api.captures.map((body) => [body.captureId, body.generation, body.envelope.version]), [['capture00000031', 3, 1], ['capture00000031', 4, 2]])
+  assert.deepEqual((await openSubmitted(api.captures[1])).captureId, 'capture00000031')
+  assert.deepEqual((await createClipperState({ storage }).getPreparedCaptures()).map((item) => item.context.captureId), ['capture00000032'])
 })
 
 test('a retry that cannot be sealed again after a rotation (no stored clip, or one that cannot be opened) moves behind the others', async () => {
