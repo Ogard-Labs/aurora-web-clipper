@@ -82,9 +82,13 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
       return Array.isArray(result.authorizations) ? result.authorizations : []
     },
     submitEncryptedCapture(input) {
+      // A version 2 envelope carries its ML-KEM-768 ciphertext as well.
+      const envelope = input.envelope.version === 2
+        ? { version: 2, ephemeralPublicKey: input.envelope.ephemeralPublicKey, kemCiphertext: input.envelope.kemCiphertext, ciphertext: input.envelope.ciphertext }
+        : { version: input.envelope.version, ephemeralPublicKey: input.envelope.ephemeralPublicKey, ciphertext: input.envelope.ciphertext }
       return scoped((token) => request(`/api/clipper/workspaces/${encodeURIComponent(input.workspaceId)}/captures`, {
         method: 'POST',
-        body: JSON.stringify({ captureId: input.captureId, generation: input.generation, envelopeVersion: input.envelopeVersion, envelope: { version: input.envelope.version, ephemeralPublicKey: input.envelope.ephemeralPublicKey, ciphertext: input.envelope.ciphertext } }),
+        body: JSON.stringify({ captureId: input.captureId, generation: input.generation, envelopeVersion: input.envelopeVersion, envelope }),
       }, token))
     },
     getCredentials: () => currentCredentials,

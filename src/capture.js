@@ -1,7 +1,7 @@
 import { createRecordWithSession, listWorkspacesWithSession, requestWithSession } from './auth.js'
 import { createClipperApi } from './clipperApi.js'
 import { createClipperState } from './clipperState.js'
-import { sealCapturePayload } from './captureEnvelope.js'
+import { captureEnvelopeVersionFor, sealCapturePayload } from './captureEnvelope.js'
 import { htmlNodesToBlocks } from './tiptapHtml.js'
 
 // The capture service runs in the background worker, so the popup, the
@@ -13,6 +13,8 @@ export const MAX_IMAGE_BYTES = 64 * 1024 * 1024
 export const RASTER_TYPES = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/webp', 'webp'], ['image/gif', 'gif']])
 export const TAGS_NOT_SEALED_NOTICE = "Tags were left out: encrypted clips can't carry tags yet."
 export const NO_ARTICLE_NOTICE = "Couldn't find the article text, so the link was saved."
+export const UNUSABLE_CAPTURE_KEY_MESSAGE = "AuroraCloud sent a capture key this clipper can't use, so the clip was not sent."
+const UNUSABLE_CAPTURE_KEY_ERRORS = new Set(['CAPTURE_KEM_KEY_REQUIRED', 'CAPTURE_KEM_KEY_INVALID'])
 const IMAGE_MODES = new Set(['screenshot', 'image'])
 
 export class CaptureBlockedError extends Error {
@@ -336,22 +338,28 @@ function scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl }) {
   return { state, api }
 }
 
+// A capture is sealed to both keys whenever the capture key has an
+// ML-KEM half (envelope version 2), and to X25519 alone only when it has none.
+async function sealToCaptureKey(payload, captureKey, context) {
+  try {
+    return await sealCapturePayload(payload, captureKey, { ...context, version: captureEnvelopeVersionFor(captureKey) })
+  } catch (error) {
+    if (error.message === 'CAPTURE_TOO_LARGE') throw new Error('This clip is too long to encrypt in one go.')
+    if (UNUSABLE_CAPTURE_KEY_ERRORS.has(error.message)) throw new Error(UNUSABLE_CAPTURE_KEY_MESSAGE)
+    throw error
+  }
+}
+
 export async function encryptedCapture({ storage, apiUrl, credentials, authorization, workspaceId, mode, page, note = '', tags = [], fetchImpl = fetch }) {
   if (IMAGE_MODES.has(mode)) throw new CaptureBlockedError("Screenshots aren't available for encrypted workspaces yet.", 'IMAGE_ENCRYPTED')
   const captureId = generateId()
   const payload = { version: 1, captureId, objectId: generateId(), objectType: objectTypeFor(mode), title: clipTitle(mode, page), sourceUrl: page.url, description: page.description || null, inbox: true, content: clipContent({ mode, page, note }), capturedAt: new Date().toISOString() }
-  let context = { workspaceId, captureId, clientId: credentials.clientId, generation: authorization.captureKey.generation, version: 1 }
+  let context = { workspaceId, captureId, clientId: credentials.clientId, generation: authorization.captureKey.generation }
   const { state, api } = scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl })
   const submit = async (current) => {
-    let envelope
-    try {
-      envelope = await sealCapturePayload(payload, current.captureKey.publicKey, context)
-    } catch (error) {
-      if (error.message === 'CAPTURE_TOO_LARGE') throw new Error('This clip is too long to encrypt in one go.')
-      throw error
-    }
+    const envelope = await sealToCaptureKey(payload, current.captureKey, context)
     await state.savePreparedCapture({ context: { ...context, apiUrl }, envelope, receipt: null, plaintext: payload })
-    await api.submitEncryptedCapture({ workspaceId, captureId, generation: context.generation, envelopeVersion: current.captureKey.envelopeVersion || 1, envelope })
+    await api.submitEncryptedCapture({ workspaceId, captureId, generation: context.generation, envelopeVersion: envelope.version, envelope })
   }
   try {
     await submit(authorization)
@@ -378,8 +386,8 @@ export async function retryPreparedCapture({ storage, credentials, fetchImpl = f
     if (error.status !== 409 || error.payload?.code !== 'CAPTURE_KEY_ROTATED' || !prepared.payloadCiphertext) throw error
     const authorization = await refreshAuthorization({ api, storage, workspaceId })
     const payload = await state.openPreparedPayload(prepared)
-    const context = { ...prepared.context, generation: authorization.captureKey.generation, version: 1 }
-    const envelope = await sealCapturePayload(payload, authorization.captureKey.publicKey, context)
+    const context = { ...prepared.context, generation: authorization.captureKey.generation }
+    const envelope = await sealToCaptureKey(payload, authorization.captureKey, context)
     await send(await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload }))
   }
   await state.clearPreparedCapture(prepared.context.captureId)

@@ -26,9 +26,19 @@ function record(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : null
 }
 
+// Version 1 seals to X25519 only; version 2 adds an ML-KEM-768
+// ciphertext, which a retry must keep or AuroraCloud refuses the envelope.
 function validEnvelope(value) {
   const item = record(value)
-  return item && item.version === 1 && typeof item.ephemeralPublicKey === 'string' && typeof item.ciphertext === 'string'
+  if (!item || typeof item.ephemeralPublicKey !== 'string' || typeof item.ciphertext !== 'string') return false
+  if (item.version === 1) return true
+  return item.version === 2 && typeof item.kemCiphertext === 'string' && item.kemCiphertext.length > 0
+}
+
+function storedEnvelope(envelope) {
+  return envelope.version === 2
+    ? { version: 2, ephemeralPublicKey: envelope.ephemeralPublicKey, kemCiphertext: envelope.kemCiphertext, ciphertext: envelope.ciphertext }
+    : { version: 1, ephemeralPublicKey: envelope.ephemeralPublicKey, ciphertext: envelope.ciphertext }
 }
 
 function validContext(value) {
@@ -40,7 +50,7 @@ function sanitize(value) {
   if (!record(value) || !validContext(value.context) || !validEnvelope(value.envelope)) return null
   return {
     context: { apiUrl: value.context.apiUrl, workspaceId: value.context.workspaceId, clientId: value.context.clientId, captureId: value.context.captureId, generation: value.context.generation },
-    envelope: { version: 1, ephemeralPublicKey: value.envelope.ephemeralPublicKey, ciphertext: value.envelope.ciphertext },
+    envelope: storedEnvelope(value.envelope),
     receipt: typeof value.receipt === 'string' ? value.receipt : null,
     payloadCiphertext: typeof value.payloadCiphertext === 'string' ? value.payloadCiphertext : undefined,
   }
@@ -90,7 +100,7 @@ export function createClipperState({ storage }) {
       if (!validContext(context) || !validEnvelope(envelope)) throw new Error('CLIPPER_CAPTURE_INVALID')
       const current = await storage.get([RETRY_KEY])
       const previous = Array.isArray(current[RETRY_KEY]) ? current[RETRY_KEY].map(sanitize).filter(Boolean) : []
-      const prepared = { context: { ...context }, envelope: { ...envelope }, receipt, ...(plaintext === undefined ? {} : { payloadCiphertext: await encryptRetry(storage, plaintext, context) }) }
+      const prepared = { context: { ...context }, envelope: storedEnvelope(envelope), receipt, ...(plaintext === undefined ? {} : { payloadCiphertext: await encryptRetry(storage, plaintext, context) }) }
       await storage.set({ [RETRY_KEY]: [...previous.filter((item) => item.context.captureId !== context.captureId), prepared].slice(-50) })
       return prepared
     },

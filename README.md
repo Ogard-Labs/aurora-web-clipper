@@ -107,7 +107,11 @@ clipper then seals page, selection, article and link clips on this device.
 Quick capture never writes readable data to an encrypted workspace.
 
 Encrypted captures are held in a server-side opaque pending inbox until a
-trusted Aurora client unlocks the workspace. A retry uses the same capture
+trusted Aurora client unlocks the workspace. When the workspace capture key
+has a post-quantum (ML-KEM-768) half, each capture is sealed to both that key
+and the X25519 key, so a copy of a waiting capture stays closed even to
+someone who can later break X25519 alone. Workspaces whose capture key has no
+ML-KEM-768 half yet get the X25519-only envelope until Aurora rotates the key. A retry uses the same capture
 ID and envelope, so a timeout cannot create duplicate clips. If the workspace
 capture key rotates, the locally sealed retry is re-encrypted after the client
 refreshes its authorization.

@@ -33,6 +33,16 @@ const packageFiles = [
   'src/tiptapHtml.js',
   'src/vendor/Readability.LICENSE.md',
   'src/vendor/Readability.js',
+  'src/vendor/noble/curves/LICENSE',
+  'src/vendor/noble/curves/abstract/fft.js',
+  'src/vendor/noble/hashes/LICENSE',
+  'src/vendor/noble/hashes/_u64.js',
+  'src/vendor/noble/hashes/sha3.js',
+  'src/vendor/noble/hashes/utils.js',
+  'src/vendor/noble/post-quantum/LICENSE',
+  'src/vendor/noble/post-quantum/_crystals.js',
+  'src/vendor/noble/post-quantum/ml-kem.js',
+  'src/vendor/noble/post-quantum/utils.js',
 ]
 
 const projectRoot = new URL('..', import.meta.url)

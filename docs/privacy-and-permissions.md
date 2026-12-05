@@ -54,6 +54,11 @@ five minutes.
  For an encrypted
 workspace it seals the capture with the workspace capture public key and sends
 only the capture ID, generation, and opaque envelope to the configured API.
+When the workspace capture key has a post-quantum (ML-KEM-768) half, the
+clipper seals to both that key and the X25519 key, so a copy of the waiting
+envelope stays closed even to someone who can later break X25519 alone. It
+seals to the X25519 key alone only when the workspace has no ML-KEM-768
+capture key yet.
 The API cannot decrypt or materialize the clip until a trusted unlocked
 Aurora client does so. Selection capture may include basic HTML formatting
 and resolved links from the selected content.
