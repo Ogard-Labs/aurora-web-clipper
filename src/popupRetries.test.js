@@ -259,6 +259,7 @@ test('Retry pending capture for a clip that expired while it was being sent says
   // What the worker did meanwhile: the clip crossed the limit mid-send and was dropped and counted.
   const local = popup.chrome.storage.local.data
   delete local.clipperRetryCaptures
+  delete local.clipperRetryPayloadKey
   local.clipperRetriesDropped = { total: 1, shown: 0 }
   await popup.element('retryCapture').click()
   assert.equal(popup.element('retryNotice').textContent, "1 clip that couldn't be sent waited more than 7 days, so it was removed from this browser.")
@@ -371,6 +372,7 @@ test('Retry for a clip that expired mid-send says so when the popup has no notic
   // dropped and counted, and another popup has already said the count.
   const local = popup.chrome.storage.local.data
   delete local.clipperRetryCaptures
+  delete local.clipperRetryPayloadKey
   local.clipperRetriesDropped = { total: 1, shown: 1 }
   await popup.element('retryCapture').click()
   assert.equal(popup.visible('retryNotice'), false)
