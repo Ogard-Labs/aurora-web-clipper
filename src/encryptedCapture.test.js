@@ -735,6 +735,18 @@ test('remembered tokens past 10 minutes are dropped when new ones are remembered
   assert.equal(rememberedClipperTokenCount(), 1, 'only the new one is left')
 })
 
+test('a 403 ends the pairing but keeps the other workspaces\' authorizations (AUR-219)', async () => {
+  const other = { ...authorizationWith(x25519Only(1)), workspaceId: 'wsother00000001' }
+  const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_onews403'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)), wsother00000001: other } })
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/captures')) return jsonResponse(403, { error: 'Clipper authorization was revoked.' })
+    throw new Error(`Unexpected fetch call to ${url}`)
+  }
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_onews403'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.status === 403)
+  assert.equal('clipperCredentials' in storage.data, false)
+  assert.deepEqual(storage.data.clipperAuthorizations, { wsother00000001: other })
+})
+
 test('the 403 cleanup forgets the replaced tokens it remembered (AUR-219)', async () => {
   const remembered = tokenServer(apiUrl, 'aur_clip_r_forget403')
   await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_forget403'), fetchImpl: remembered.fetchImpl }).listClipperAuthorizations()
@@ -851,10 +863,15 @@ test('a clip that read a pairing AuroraCloud refused says it was refused, withou
 })
 
 test('when the cleanup after a refusal could not remove the pairing, the next clip is refused the same way and the cleanup runs again (AUR-219)', async () => {
-  const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_cleanupretry'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)), wsother00000001: authorizationWith(x25519Only(1)) } })
+  const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_cleanupretry'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)), wsother00000001: { ...authorizationWith(x25519Only(1)), workspaceId: 'wsother00000001' } } })
   const remove = storage.remove
   let failures = 1
-  storage.remove = async (keys) => { if (failures > 0) { failures -= 1; throw new Error('Storage is not available.') } return remove(keys) }
+  const removed = []
+  storage.remove = async (keys) => {
+    if (failures > 0) { failures -= 1; throw new Error('Storage is not available.') }
+    removed.push(keys)
+    return remove(keys)
+  }
   const paths = []
   const fetchImpl = async (url) => {
     paths.push(new URL(url).pathname)
@@ -867,6 +884,7 @@ test('when the cleanup after a refusal could not remove the pairing, the next cl
   assert.deepEqual(paths.map((path) => (path.endsWith('/captures') ? 'captures' : path)), ['captures', '/api/clipper/token/refresh', 'captures'], 'refused the same way, without asking for a refresh again')
   assert.equal('clipperCredentials' in storage.data, false, 'the cleanup ran again')
   assert.equal('clipperAuthorizations' in storage.data, false, 'no authorization of the refused pairing is left')
+  assert.deepEqual(removed, [['clipperCredentials', 'clipperAuthorizations']], 'in one write')
 })
 
 // Another clip of the same pairing is refreshing; it saves what it gets, as scopedApi does.
@@ -949,10 +967,3 @@ test('a clip that read a refused pairing never removes a pairing completed meanw
 async function settleTurns(rounds = 20) {
   for (let index = 0; index < rounds; index += 1) await new Promise((resolve) => setImmediate(resolve))
 }
-
-test('a 403 ends the pairing but keeps the other workspaces\' authorizations (AUR-219)', async () => {
-  const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_onews403'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)), wsother00000001: authorizationWith(x25519Only(1)) } })
-  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_onews403'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: revoked }), (error) => error.status === 403)
-  assert.equal('clipperCredentials' in storage.data, false)
-  assert.deepEqual(Object.keys(storage.data.clipperAuthorizations), ['wsother00000001'])
-})
