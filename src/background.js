@@ -8,6 +8,12 @@ import { capturePairingRefused } from './popupState.js'
 // Every capture, from the popup, the right-click menu or the shortcut, runs
 // through clip() below and reports with report().
 
+// However a pairing ends (refused, Disconnect in the popup, the 403 cleanup),
+// the replaced capture tokens this worker remembered go with it.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && 'clipperCredentials' in changes && !changes.clipperCredentials.newValue) forgetClipperTokens()
+})
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     for (const item of MENU_ITEMS) chrome.contextMenus.create(item)
@@ -30,11 +36,12 @@ function errorResponse(error) {
   return { ok: false, error: error instanceof Error ? error.message : String(error), code: error?.code ?? null, status: error?.status ?? null, credential: error?.credential ?? null }
 }
 
-// AuroraCloud refused the clipper's own capture token, and its refresh, so
-// the pairing has ended: its credentials and every workspace authorization
-// made under them go, with the replaced tokens kept in memory. The account
-// session stays. A pairing that replaced the refused one while the request
-// was out (paired again) stays too.
+// AuroraCloud refused the clipper's own capture token (and a refresh failed,
+// or the refreshed token was refused too), so the pairing has ended: its
+// credentials and every workspace authorization made under them go, and the
+// replaced tokens this worker remembered are forgotten. The account session
+// stays. A pairing that replaced the refused one while the request was out
+// (paired again) stays too.
 async function endPairingIfRefused(error) {
   if (!capturePairingRefused(error)) return
   try {

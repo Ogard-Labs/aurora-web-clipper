@@ -55,6 +55,11 @@ export function forgetClipperTokens() {
   rotatedClipperTokens.clear()
 }
 
+// For tests: how many replaced tokens are remembered.
+export function rememberedClipperTokenCount() {
+  return rotatedClipperTokens.size
+}
+
 export function normalizeClipperApiUrl(value) {
   const normalized = String(value || '').trim().replace(/\/+$/, '')
   if (!normalized) throw new Error('CLIPPER_API_URL_REQUIRED')
@@ -103,6 +108,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
           .finally(() => clipperRefreshesInFlight.delete(key))
         clipperRefreshesInFlight.set(key, pending)
       }
+      // Labelled here as well, for a caller that awaits the refresh itself.
       tokens = await pending.catch((error) => { throw madeWith('clipper', error) })
     }
     currentCredentials = { ...currentCredentials, ...tokens }
@@ -110,7 +116,10 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
     return currentCredentials
   }
 
-  // Every request made with the capture token, its refresh included.
+  // Every request made with the capture token, its refresh included. A 401 or
+  // 403 is already labelled in scopedOnce, before the cleanup reads the label;
+  // this also labels the 401 for a missing access token, with the refresh
+  // token stored beside it, so the worker can tell which pairing it was.
   async function scoped(run) {
     try {
       return await scopedOnce(run)

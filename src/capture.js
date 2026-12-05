@@ -1,5 +1,5 @@
 import { createRecordWithSession, listWorkspacesWithSession, requestWithSession } from './auth.js'
-import { ClipperApiError, createClipperApi } from './clipperApi.js'
+import { ClipperApiError, createClipperApi, forgetClipperTokens } from './clipperApi.js'
 import { createClipperState } from './clipperState.js'
 import { captureEnvelopeVersionFor, sealCapturePayload } from './captureEnvelope.js'
 import { htmlNodesToBlocks } from './tiptapHtml.js'
@@ -350,9 +350,12 @@ async function refreshAuthorization({ api, storage, workspaceId }) {
 // Whether the pairing a refused request was made with is still the stored one.
 // If this browser was paired again while the request was out, the new
 // pairing's tokens differ and it stays (see refreshTokenUsed in clipperApi.js).
+// A request made without a refresh token is not taken for a stored pairing
+// that has one. With nothing stored, the cleanup goes ahead.
 export async function refusedPairingStillStored(storage, error) {
   const { clipperCredentials } = await storage.get({ clipperCredentials: null })
-  return !(error?.refreshTokenUsed && clipperCredentials?.refreshToken && clipperCredentials.refreshToken !== error.refreshTokenUsed)
+  if (!clipperCredentials) return true
+  return (clipperCredentials.refreshToken ?? null) === (error?.refreshTokenUsed ?? null)
 }
 
 function scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl }) {
@@ -364,6 +367,7 @@ function scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl }) {
     onCredentials: (next) => state.saveCredentials(next),
     onAuthorizationStale: async (error) => {
       if (!(await refusedPairingStillStored(storage, error))) return
+      forgetClipperTokens()
       const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
       delete clipperAuthorizations[workspaceId]
       await storage.remove('clipperCredentials')

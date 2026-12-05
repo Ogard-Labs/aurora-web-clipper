@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { UNUSABLE_CAPTURE_KEY_MESSAGE, UnusableCaptureKeyError, encryptedCapture, retryPreparedCapture } from './capture.js'
-import { createClipperApi, forgetClipperTokens } from './clipperApi.js'
+import { UNUSABLE_CAPTURE_KEY_MESSAGE, UnusableCaptureKeyError, encryptedCapture, refusedPairingStillStored, retryPreparedCapture } from './capture.js'
+import { createClipperApi, forgetClipperTokens, rememberedClipperTokenCount } from './clipperApi.js'
 import { openCaptureEnvelope, sealCapturePayload } from './captureEnvelope.js'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
 import { createClipperState } from './clipperState.js'
@@ -683,4 +683,61 @@ test('a new encrypted clip sends nothing to an API URL other than the one this b
   await assert.rejects(encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.code === 'PAIRED_WITH_OTHER_API' && error.message === 'Encrypted capture in this browser is paired with https://api.paired.example. Set that API URL again in Connection settings to clip into this workspace.')
   assert.deepEqual(requests, [])
   assert.ok(storage.data.clipperCredentials, 'the pairing stays')
+})
+
+test('a 403 for a pairing replaced while the request was out leaves the new pairing (AUR-219)', async () => {
+  const fresh = { clientId: credentials.clientId, accessToken: 'aur_clip_a_fresh403', refreshToken: 'aur_clip_r_fresh403' }
+  const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_replaced403'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/captures')) {
+      await storage.set({ clipperCredentials: fresh })
+      return jsonResponse(403, { error: 'Clipper authorization was revoked.' })
+    }
+    throw new Error(`Unexpected fetch call to ${url}`)
+  }
+  const old = { ...holding('aur_clip_r_replaced403'), accessToken: 'aur_clip_a_replaced403' }
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: old, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.status === 403 && error.refreshTokenUsed === 'aur_clip_r_replaced403')
+  assert.deepEqual(storage.data.clipperCredentials, fresh)
+  assert.deepEqual(Object.keys(storage.data.clipperAuthorizations), [workspaceId])
+})
+
+test('a refused request is taken for the stored pairing only when it used that pairing\'s refresh token (AUR-219)', async () => {
+  const stored = (clipperCredentials) => memoryStorage(clipperCredentials ? { clipperCredentials } : {})
+  const refused = (refreshTokenUsed) => Object.defineProperty(new Error('refused'), 'refreshTokenUsed', { value: refreshTokenUsed, enumerable: false })
+  assert.equal(await refusedPairingStillStored(stored(holding('aur_clip_r_same')), refused('aur_clip_r_same')), true)
+  assert.equal(await refusedPairingStillStored(stored(holding('aur_clip_r_new')), refused('aur_clip_r_same')), false, 'paired again meanwhile')
+  assert.equal(await refusedPairingStillStored(stored(holding('aur_clip_r_new')), refused(undefined)), false, 'made without a refresh token: not this pairing')
+  assert.equal(await refusedPairingStillStored(stored({ clientId: credentials.clientId, accessToken: 'aur_clip_a_only' }), refused(undefined)), true, 'neither has one')
+  assert.equal(await refusedPairingStillStored(stored(null), refused('aur_clip_r_same')), true, 'nothing stored: the cleanup goes ahead')
+})
+
+test('remembered tokens past 10 minutes are dropped when new ones are remembered (AUR-219)', async () => {
+  forgetClipperTokens()
+  const first = tokenServer(apiUrl, 'aur_clip_r_pruneone')
+  await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_pruneone'), fetchImpl: first.fetchImpl }).listClipperAuthorizations()
+  assert.equal(rememberedClipperTokenCount(), 1)
+  const realNow = Date.now
+  Date.now = () => realNow() + 10 * 60 * 1000 + 1
+  try {
+    const second = tokenServer(apiUrl, 'aur_clip_r_prunetwo')
+    await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_prunetwo'), fetchImpl: second.fetchImpl }).listClipperAuthorizations()
+  } finally {
+    Date.now = realNow
+  }
+  assert.equal(rememberedClipperTokenCount(), 1, 'only the new one is left')
+})
+
+test('the 403 cleanup forgets the replaced tokens it remembered (AUR-219)', async () => {
+  forgetClipperTokens()
+  const remembered = tokenServer(apiUrl, 'aur_clip_r_forget403')
+  await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_forget403'), fetchImpl: remembered.fetchImpl }).listClipperAuthorizations()
+  assert.equal(rememberedClipperTokenCount(), 1)
+  const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_gone403'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/captures')) return jsonResponse(403, { error: 'Clipper authorization was revoked.' })
+    throw new Error(`Unexpected fetch call to ${url}`)
+  }
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_gone403'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.status === 403)
+  assert.equal('clipperCredentials' in storage.data, false)
+  assert.equal(rememberedClipperTokenCount(), 0)
 })
