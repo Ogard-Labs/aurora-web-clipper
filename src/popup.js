@@ -188,7 +188,9 @@ function forgetSession() { currentSession = null; resetWorkspaces(); render() }
 async function clearSession() { forgetSession(); sessionElsewhere = false; pendingMfa = null; await chrome.storage.session.remove('pendingMfa'); await chrome.storage.local.remove('session'); render() }
 // The sign-in stored for another address isn't shown as signed in, so it has
 // its own way out here, as Sign out is for a sign-in in use.
-function showSessionElsewhere() { setStatus(sessionElsewhereMessage(form.apiUrl.value)); setStatusAction('Remove earlier sign-in', async () => { await clearSession(); setStatus('The earlier sign-in was removed from this browser.', 'success') }) }
+// It removes only a sign-in that is still for another address, never one made
+// since for the address shown.
+function showSessionElsewhere() { setStatus(sessionElsewhereMessage(form.apiUrl.value)); setStatusAction('Remove earlier sign-in', async () => { if (takeSession((await chrome.storage.local.get({ session: null })).session)) { setStatus(''); render(); return } await clearSession(); setStatus('The earlier sign-in was removed from this browser.', 'success') }) }
 
 async function handleSignIn() {
   try { setBusy(true); setBusyStatus('Signing in...'); const settings = await readSettings(); const email = form.email.value.trim(); const password = form.password.value; if (!email || !password) throw new Error('Email and password are required.'); const result = await signIn({ apiUrl: settings.apiUrl, email, password }); form.password.value = ''; if (result.status === 'mfa_required') { pendingMfa = { ...result.challenge, apiUrl: settings.apiUrl }; render(); form.mfaCode.focus(); return } await saveSession(result.session); setStatus('Signed in to Aurora.', 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
@@ -200,7 +202,8 @@ async function handleSignIn() {
 function codeStepElsewhere() {
   const apiUrl = normalizeApiUrl(form.apiUrl.value)
   if (typeof pendingMfa?.apiUrl === 'string' && normalizeApiUrl(pendingMfa.apiUrl) === apiUrl) return false
-  pendingMfa = null; form.mfaCode.value = ''; void chrome.storage.session.remove('pendingMfa').catch(() => {}); setStatus(codeElsewhereMessage(apiUrl), 'error'); render()
+  const known = typeof pendingMfa?.apiUrl === 'string'
+  pendingMfa = null; form.mfaCode.value = ''; void chrome.storage.session.remove('pendingMfa').catch(() => {}); setStatus(codeElsewhereMessage(apiUrl, { known }), 'error'); render()
   return true
 }
 

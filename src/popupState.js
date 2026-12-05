@@ -65,9 +65,10 @@ export function disconnectActionLabel(waiting, { paired = true } = {}) {
 }
 
 // A sign-in code step started at another address than the one in Connection
-// settings now: the code is not sent there.
-export function codeElsewhereMessage(apiUrl) {
-  return `Sign in again to use ${apiUrl}. The sign-in code was asked for by another address.`
+// settings now (`known`), or one from an older build that recorded none: the
+// code is not sent there.
+export function codeElsewhereMessage(apiUrl, { known = true } = {}) {
+  return known ? `Sign in again to use ${apiUrl}. The sign-in code was asked for by another address.` : `Sign in again to use ${apiUrl}.`
 }
 
 export function disconnectedMessage(cleared, { paired = true } = {}) {

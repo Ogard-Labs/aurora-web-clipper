@@ -185,6 +185,29 @@ test('a sign-in stored for another address can be removed from the popup', async
   assert.deepEqual(bearers(popup), [])
 })
 
+test('Remove earlier sign-in never removes a sign-in made since for the address shown', async () => {
+  const popup = await loadExtension({ local: { session }, sync: { apiUrl: other, workspaceId }, fetch: aurora() })
+  assert.equal(popup.element('statusAction').textContent, 'Remove earlier sign-in')
+  const here = { accessToken: 'other-access', refreshToken: 'other-refresh', user: session.user, apiUrl: other }
+  await popup.chrome.storage.local.set({ session: here })
+  await settle()
+  await popup.element('statusAction').click()
+  assert.deepEqual(popup.chrome.storage.local.data.session, here)
+  assert.equal(popup.visible('accountBar'), true)
+})
+
+test('a sign-in code step from an older build, with no address recorded, sends nothing', async () => {
+  const challenge = { email: 'person@example.test', mfaId: 'mfa_old', otpId: null, methods: ['totp'], preferredMethod: 'totp' }
+  const popup = await loadExtension({ sync: { apiUrl: issuer, workspaceId }, session: { pendingMfa: challenge }, fetch: aurora() })
+  assert.equal(popup.visible('mfaPanel'), true)
+  const before = popup.requests.length
+  popup.element('mfaCode').value = '000000'
+  await popup.element('verifyMfa').click()
+  assert.deepEqual(popup.requests.slice(before), [])
+  assert.equal(popup.statusText(), `Sign in again to use ${issuer}.`)
+  assert.equal('pendingMfa' in popup.chrome.storage.session.data, false)
+})
+
 for (const button of ['verifyMfa', 'requestEmailCode']) {
   test(`a sign-in code goes only to the address that asked for it (${button})`, async () => {
     const fetch = async (url, init = {}) => {
