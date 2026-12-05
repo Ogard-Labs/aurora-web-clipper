@@ -573,3 +573,37 @@ test('a retry whose send meets a rotation after Disconnect is not sealed again o
   assert.equal(api.sends(), 1)
   assert.deepEqual(pairingLeft(storage), [])
 })
+
+// Disconnect runs right after a retry's stored clip is opened, before it is
+// saved again: the next read of the retry key starts it.
+function disconnectWhenOpened(storage) {
+  const get = storage.get.bind(storage)
+  storage.get = async (keys) => {
+    const result = await get(keys)
+    if (Array.isArray(keys) && keys.includes('clipperRetryPayloadKey')) {
+      storage.get = get
+      void createClipperState({ storage }).disconnect()
+    }
+    return result
+  }
+}
+
+test('a retry upgraded to both keys is not sent when Disconnect ran before it could be saved (AUR-218)', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(bothKeys(3)) } })
+  await olderBuildRetry(storage, 3)
+  const api = stubClipperApi({ submits: ['stored'], currentKey: bothKeys(3) })
+  disconnectWhenOpened(storage)
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), ClipperDisconnectedError)
+  assert.deepEqual(api.captures, [])
+  assert.deepEqual(pairingLeft(storage), [])
+})
+
+test('a retry sealed again after a rotation is not sent when Disconnect ran before it could be saved (AUR-218)', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(3)) } })
+  await olderBuildRetry(storage, 3)
+  const api = stubClipperApi({ submits: ['rotated', 'stored'], currentKey: x25519Only(4) })
+  disconnectWhenOpened(storage)
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), ClipperDisconnectedError)
+  assert.equal(api.captures.length, 1, 'only the first send, before the rotation')
+  assert.deepEqual(pairingLeft(storage), [])
+})
