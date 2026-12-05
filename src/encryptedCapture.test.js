@@ -864,7 +864,9 @@ test('when the cleanup after a refusal could not remove the pairing, the next cl
   await assert.rejects(clip(), /Storage is not available/)
   assert.ok('clipperCredentials' in storage.data, 'the pairing is still stored')
   await assert.rejects(clip(), (error) => error.status === 401 && error.credential === 'clipper')
+  assert.deepEqual(paths.map((path) => (path.endsWith('/captures') ? 'captures' : path)), ['captures', '/api/clipper/token/refresh', 'captures'], 'refused the same way, without asking for a refresh again')
   assert.equal('clipperCredentials' in storage.data, false, 'the cleanup ran again')
+  assert.equal('clipperAuthorizations' in storage.data, false)
 })
 
 // Another clip of the same pairing is refreshing; it saves what it gets, as scopedApi does.

@@ -374,6 +374,12 @@ function scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl }) {
       // stored, the next request is refused as this one was, and this
       // cleanup runs again.
       forgetClipperTokens(error?.refreshTokenUsed ?? null, { refused: true })
+      // A capture-token 401 ends the whole pairing, in one write: every
+      // workspace authorization made under it goes too.
+      if (error?.status === 401) {
+        await storage.remove(['clipperCredentials', 'clipperAuthorizations'])
+        return
+      }
       const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
       delete clipperAuthorizations[workspaceId]
       await storage.remove('clipperCredentials')

@@ -491,3 +491,25 @@ for (const pairedAgain of [false, true]) {
     }
   })
 }
+
+test('when the cleanup after a refusal could not remove the pairing, the next clip ends all of it, every workspace authorization included', async () => {
+  const refusing = aurora({ refuse: capturePaths })
+  const worker = await loadExtension({ local: { session, ...paired, clipperCredentials: { ...paired.clipperCredentials, refreshToken: 'aur_clip_r_twoauth' } }, sync: { apiUrl, workspaceId: encryptedId }, fetch: refusing })
+  const remove = worker.chrome.storage.local.remove
+  let failures = 1
+  worker.chrome.storage.local.remove = async (keys) => {
+    if (failures > 0) { failures -= 1; throw new Error('Storage is not available.') }
+    return remove(keys)
+  }
+  const shortcutClip = async () => {
+    await worker.chrome.storage.session.remove('lastCapture')
+    for (const listener of worker.chrome.commands.onCommand.listeners) listener('clip-page', { id: 7, windowId: 1 })
+    await until(() => 'lastCapture' in worker.chrome.storage.session.data)
+  }
+  await shortcutClip()
+  assert.ok('clipperCredentials' in worker.chrome.storage.local.data, 'storage failed: the pairing is still stored')
+  await shortcutClip()
+  assert.equal('clipperCredentials' in worker.chrome.storage.local.data, false)
+  assert.equal('clipperAuthorizations' in worker.chrome.storage.local.data, false, 'no authorization of the refused pairing is left')
+  assert.deepEqual(worker.chrome.storage.local.data.session, session)
+})
