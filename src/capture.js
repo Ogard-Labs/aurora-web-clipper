@@ -329,9 +329,10 @@ class NotApprovedError extends Error {
   }
 }
 
-// AuroraCloud could not be asked: the fetch failed (a TypeError), or a server
-// error or rate limit answered. Any other answer (not approved, revoked,
-// signed out) and a storage failure are shown as they are.
+// AuroraCloud could not be asked: the fetch failed or its answer couldn't be
+// read (a TypeError), or a server error or rate limit answered. Any other
+// answer (not approved, revoked, signed out) and a storage failure are shown
+// as they are.
 function refreshUnavailable(error) {
   if (error instanceof TypeError) return true
   return error instanceof ClipperApiError && (error.status >= 500 || error.status === 429)
