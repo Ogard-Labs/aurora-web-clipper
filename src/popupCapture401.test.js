@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
-import { jsonResponse, loadExtension, settle } from './popupHarness.js'
+import { jsonResponse, loadExtension, settle, until } from './popupHarness.js'
 import { pairingEndedMessage } from './popupState.js'
 
 // A 401 for the clipper's own capture token ends only its pairing and offers
@@ -109,7 +109,8 @@ test('a 401 a worker sends without saying which credential it was for signs nobo
 test('a 401 for the capture token on a shortcut clip ends only the pairing; the popup says so when it opens', async () => {
   const worker = await loadExtension({ local: { session, ...paired }, sync: { apiUrl, workspaceId: encryptedId }, fetch: aurora({ refuse: capturePaths }) })
   for (const listener of worker.chrome.commands.onCommand.listeners) listener('clip-page', { id: 7, windowId: 1 })
-  await settle()
+  // Nothing awaits a shortcut clip; wait for the worker to record its result.
+  await until(() => 'lastCapture' in worker.chrome.storage.session.data)
   assert.deepEqual(worker.chrome.storage.local.data.session, session)
   assert.equal('clipperCredentials' in worker.chrome.storage.local.data, false)
   assert.equal('clipperAuthorizations' in worker.chrome.storage.local.data, false, 'every workspace authorization goes')

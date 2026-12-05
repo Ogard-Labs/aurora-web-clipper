@@ -69,6 +69,19 @@ export async function settle(rounds = 40) {
   for (let index = 0; index < rounds; index += 1) await new Promise((resolve) => setImmediate(resolve))
 }
 
+// Waits for work nobody awaits, such as a shortcut or menu clip or an alarm,
+// until `check()` holds, then lets what follows it run. Counting event-loop
+// turns isn't enough there: the worker's WebCrypto calls finish on another
+// thread, later on a busy machine.
+export async function until(check, { timeoutMs = 10_000 } = {}) {
+  const end = Date.now() + timeoutMs
+  while (!(await check())) {
+    if (Date.now() > end) throw new Error('Timed out waiting for the extension.')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  await settle()
+}
+
 function storageArea(initial = {}) {
   const data = structuredClone(initial)
   return {
