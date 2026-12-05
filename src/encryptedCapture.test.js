@@ -560,7 +560,9 @@ test('a clip whose first send meets a rotation after Disconnect is neither seale
 test('a clip whose capture token is refreshed after Disconnect is not sent again, and the token is not saved (AUR-218)', async () => {
   const storage = memoryStorage()
   const api = disconnectDuringFirstSend({ storage, firstAnswer: jsonResponse(401, { error: 'Token expired.' }), currentKey: x25519Only(1) })
-  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }), ClipperDisconnectedError)
+  // A refresh token of its own, so no other test meets the tokens this refresh hands out.
+  const ownCredentials = { ...credentials, refreshToken: 'aur_clip_r_disconnect' }
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: ownCredentials, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }), ClipperDisconnectedError)
   assert.equal(api.sends(), 1)
   assert.deepEqual(pairingLeft(storage), [])
 })
