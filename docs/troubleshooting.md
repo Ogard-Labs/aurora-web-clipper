@@ -18,6 +18,11 @@
   code and check the account's inbox.
 - For a self-hosted service, confirm the service is reachable from the browser
   and permits the extension's requests.
+- If the clipper says to sign in again to use an API URL, the API URL in
+  Connection settings is not the one you signed in at. The clipper sends your
+  sign-in only to the address that issued it. Sign in again at the new address,
+  or set the earlier address back. A sign-in saved by a clipper version from
+  before it recorded the address is treated the same way, once.
 - No **Continue with …** buttons: the server does not allow provider sign-in
   for this extension. Its administrator adds
   `aknfkfnafcppbgknjbibgpcgfhlpgcme` to `AURORA_AUTH_CLIPPER_EXTENSION_IDS`.

@@ -1,10 +1,10 @@
-import { DEFAULT_API_URL, listWorkspacesWithSession, normalizeApiUrl } from './auth.js'
+import { DEFAULT_API_URL, listWorkspacesWithSession, normalizeApiUrl, sessionElsewhereMessage, sessionServes } from './auth.js'
 import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, endRefusedPairing, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, retryPreparedCapture } from './capture.js'
 import { CLIP_PAGE_COMMAND, MENU_ITEMS, SUCCESS_BADGE_MS, badgeFor, requestFromMenu } from './menus.js'
 import { OAuthCancelledError, runOAuthSignIn } from './oauth.js'
 import { forgetClipperTokens } from './clipperApi.js'
 import { RETRY_KEY, createClipperState, isPairing } from './clipperState.js'
-import { capturePairingRefused } from './popupState.js'
+import { accountSessionRefused, capturePairingRefused } from './popupState.js'
 
 // Every capture, from the popup, the right-click menu or the shortcut, runs
 // through clip() below and reports with report().
@@ -113,6 +113,26 @@ async function endPairingIfRefused(error) {
   }
 }
 
+// AuroraCloud refused the account session, and refreshing it failed or gave a
+// session refused too: the person is signed out, but only if that session is
+// still the one stored. A sign-in made since, at this address or another,
+// stays. The session goes only to the AuroraCloud that issued it (auth.js), so
+// a 401 from any other address never reaches here with it. The answer says
+// whether it signed out (`signedOut`).
+async function endSessionIfRefused(error) {
+  const used = error?.sessionUsed
+  if (!accountSessionRefused(error) || !used?.refreshToken) return {}
+  try {
+    const { session } = await chrome.storage.local.get({ session: null })
+    if (session?.refreshToken !== used.refreshToken || !sessionServes(session, used.apiUrl)) return {}
+    await chrome.storage.local.remove('session')
+    return { signedOut: true }
+  } catch {
+    // Storage failed; the next request is refused the same way.
+    return {}
+  }
+}
+
 async function activeTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   if (!tab?.id) throw new Error('No active tab found.')
@@ -154,21 +174,38 @@ async function grabImage({ tabId, frameId, windowId, srcUrl }) {
   return cropImage(await screenshotBlob(windowId), found.box, found.devicePixelRatio)
 }
 
+// The account session is used only where Connection settings point to the
+// AuroraCloud that issued it (sessionServes in auth.js). Otherwise there is
+// no session here, and `sessionElsewhere` says one is stored for another
+// address, so the person is asked to sign in again.
 async function loadContext() {
-  const { apiUrl, workspaceId } = await chrome.storage.sync.get({ apiUrl: DEFAULT_API_URL, workspaceId: '' })
+  const sync = await chrome.storage.sync.get({ apiUrl: DEFAULT_API_URL, workspaceId: '' })
+  const apiUrl = normalizeApiUrl(sync.apiUrl)
+  const { workspaceId } = sync
   const local = await chrome.storage.local.get({ session: null, clipperCredentials: null, clipperAuthorizations: {} })
   const credentials = local.clipperCredentials?.accessToken?.startsWith('aur_clip_a_') ? local.clipperCredentials : null
   const authorization = local.clipperAuthorizations?.[workspaceId]
+  const stored = local.session?.accessToken ? local.session : null
   return {
-    apiUrl: normalizeApiUrl(apiUrl),
+    apiUrl,
     workspaceId,
-    session: local.session?.accessToken ? local.session : null,
+    session: sessionServes(stored, apiUrl) ? stored : null,
+    sessionElsewhere: Boolean(stored) && !sessionServes(stored, apiUrl),
     credentials,
     authorization: credentials && authorization?.captureKey ? authorization : null,
   }
 }
 
-const saveSession = (session) => chrome.storage.local.set({ session })
+// A refreshed session replaces only the session it was refreshed from
+// (`replaced`), never a sign-in made since, at this address or another, nor a
+// sign-out.
+async function saveSession(session, replaced = null) {
+  if (replaced) {
+    const { session: stored } = await chrome.storage.local.get({ session: null })
+    if (stored?.refreshToken !== replaced.refreshToken) return
+  }
+  await chrome.storage.local.set({ session })
+}
 const indexKey = (workspaceId) => `clipIndex:${workspaceId}`
 
 async function rememberClip(workspaceId, url, objectId) {
@@ -192,7 +229,7 @@ async function clip(request) {
   await expireRetries().catch(() => {})
   const context = await loadContext()
   if (!context.workspaceId) throw new Error('Choose a workspace in the clipper first.')
-  if (!context.authorization && !context.session) throw new Error(context.credentials ? 'Clipper authorization is stale. Pair this browser again in Aurora.' : 'Sign in to the clipper first.')
+  if (!context.authorization && !context.session) throw new Error(context.credentials ? 'Clipper authorization is stale. Pair this browser again in Aurora.' : context.sessionElsewhere ? sessionElsewhereMessage(context.apiUrl) : 'Sign in to the clipper first.')
   const tab = typeof request.tabId === 'number' ? await chrome.tabs.get(request.tabId) : await activeTab()
   const frameId = request.frameId ?? 0
   const imageMode = request.mode === 'screenshot' || request.mode === 'image'
@@ -235,13 +272,14 @@ async function finishCrop(message, sender) {
   try {
     const context = await loadContext()
     if (context.workspaceId !== cropJob.workspaceId) throw new Error('The workspace changed during the screenshot. Try again.')
+    if (!context.authorization && !context.session && context.sessionElsewhere) throw new Error(sessionElsewhereMessage(context.apiUrl))
     if (context.authorization || !context.session) throw new CaptureBlockedError("Screenshots aren't available for encrypted workspaces yet.", 'IMAGE_ENCRYPTED')
     const image = await cropImage(await screenshotBlob(cropJob.windowId), message.box, message.devicePixelRatio)
     const page = await readTab(cropJob.tabId, 0)
     const result = await save(context, { mode: 'screenshot', note: cropJob.note, tags: cropJob.tags }, page, image)
     await report({ ok: true, ...result }, cropJob.tabId)
   } catch (error) {
-    await report(errorResponse(error), cropJob.tabId)
+    await report({ ...errorResponse(error), ...(await endSessionIfRefused(error)) }, cropJob.tabId)
   }
 }
 
@@ -266,7 +304,7 @@ async function runAndReport(request) {
   try {
     response = { ok: true, ...(await clip({ ...request, onWaiting: (captureId) => { waitingCaptureId = captureId } })) }
   } catch (error) {
-    response = { ...errorResponse(error), waitingCaptureId, ...(await endPairingIfRefused(error)) }
+    response = { ...errorResponse(error), waitingCaptureId, ...(await endPairingIfRefused(error)), ...(await endSessionIfRefused(error)) }
   }
   if (!response.pending) await report(response, response.tabId ?? request.tabId).catch(() => {})
   return response
@@ -311,7 +349,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true
   }
   if (message?.type === 'AURORA_LIST_WORKSPACES') {
-    listWorkspaces().then((result) => sendResponse({ ok: true, ...result }), (error) => sendResponse(errorResponse(error)))
+    listWorkspaces().then((result) => sendResponse({ ok: true, ...result }), async (error) => sendResponse({ ...errorResponse(error), ...(await endSessionIfRefused(error)) }))
     return true
   }
   if (message?.type === 'AURORA_FIND_CLIP') {

@@ -17,7 +17,7 @@ beforeEach(() => resetClipperTokenMemory())
 const apiUrl = 'https://api.aurora.ink'
 const encryptedId = 'wsencrypted0001'
 const plainId = 'wsplain00000001'
-const session = { accessToken: 'account-access', refreshToken: 'account-refresh', user: { email: 'person@example.test' } }
+const session = { accessToken: 'account-access', refreshToken: 'account-refresh', user: { email: 'person@example.test' }, apiUrl }
 const paired = {
   clipperCredentials: { clientId: vector.context.clientId, accessToken: 'aur_clip_a_test', refreshToken: 'aur_clip_r_test' },
   clipperAuthorizations: {

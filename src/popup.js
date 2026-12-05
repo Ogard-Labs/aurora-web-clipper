@@ -1,4 +1,4 @@
-import { DEFAULT_API_URL, normalizeApiUrl, requestEmailCode, signIn, verifyMfa } from './auth.js'
+import { DEFAULT_API_URL, normalizeApiUrl, requestEmailCode, sessionElsewhereMessage, sessionServes, signIn, verifyMfa } from './auth.js'
 import { createClipperApi } from './clipperApi.js'
 import { createClipperState, retryFitsPairing } from './clipperState.js'
 import { listOAuthProviders, requestOAuthLinkEmail } from './oauth.js'
@@ -8,7 +8,11 @@ import { accountSessionRefused, appUrl as appUrlFor, capturePairingRefused, capt
 
 const form = Object.fromEntries(['apiUrl','workspaceId','stateConnect','stateApprove','pairingCode','pairingExpiry','openAurora','cancelPairing','previewTitle','previewUrl','signedOutPanel','signedInAs','sessionAvatar','pairClipper','pairingStatus','email','password','signIn','signOut','signOutReady','mfaPanel','mfaHint','mfaMethod','mfaCode','verifyMfa','requestEmailCode','cancelMfa','status','retryNotice','clearRetries','retryCapture','oauthProviders','statusAction','intro','accountBar','pairCard','captureCard','workspaceSelect','workspaceHint','note','tags','duplicate','duplicateOpen'].map((id) => [id, document.querySelector(`#${id}`)]))
 
+// The stored account session, only if it was issued by the AuroraCloud in
+// Connection settings (takeSession below).
 let currentSession = null
+// A session is stored for another address: the person signs in again here.
+let sessionElsewhere = false
 let currentCredentials = null
 // The AuroraCloud this browser is paired with (clipperSettings).
 let pairedApiUrl = null
@@ -37,6 +41,11 @@ function spinner() { const el = document.createElement('span'); el.className = '
 function avatarInitials(user) { const name = user?.displayName || user?.name || user?.email || ''; const match = name.match(/[A-Za-z0-9]/); return match ? match[0].toUpperCase() : 'A' }
 function displayUser(user) { return user?.email || user?.displayName || user?.name || 'Aurora' }
 function validSession(value) { return value && typeof value.accessToken === 'string' && typeof value.refreshToken === 'string' ? value : null }
+// The session goes only to the AuroraCloud that issued it (sessionServes in
+// auth.js), so a stored session counts here only if Connection settings point
+// there. One for another address is kept, unused, until the person signs in
+// again or sets that address back.
+function takeSession(value) { const session = validSession(value); currentSession = session && sessionServes(session, form.apiUrl.value) ? session : null; sessionElsewhere = Boolean(session) && !currentSession; return currentSession }
 function validCredentials(value) { return value && typeof value.clientId === 'string' && value.accessToken?.startsWith('aur_clip_a_') && value.refreshToken?.startsWith('aur_clip_r_') ? value : null }
 function validAuthorizations(value) { return value && typeof value === 'object' && !Array.isArray(value) ? value : {} }
 function validPairing(value) { return value && typeof value.pairingCode === 'string' && typeof value.exchangeSecret === 'string' && typeof value.workspaceId === 'string' && Date.parse(value.expiresAt) > Date.now() ? value : null }
@@ -93,7 +102,8 @@ async function loadSettings() {
   const sync = await chrome.storage.sync.get({ apiUrl: DEFAULT_API_URL, workspaceId: '' })
   form.apiUrl.value = normalizeApiUrl(sync.apiUrl); form.workspaceId.value = sync.workspaceId
   const local = await chrome.storage.local.get({ session: null, clipperCredentials: null, clipperAuthorizations: {}, pendingClipperPairing: null, clipperSettings: null })
-  currentSession = validSession(local.session); currentCredentials = validCredentials(local.clipperCredentials); authorizations = validAuthorizations(local.clipperAuthorizations); pendingPairing = validPairing(local.pendingClipperPairing); pairedApiUrl = local.clipperSettings?.apiUrl ?? null
+  takeSession(local.session); currentCredentials = validCredentials(local.clipperCredentials); authorizations = validAuthorizations(local.clipperAuthorizations); pendingPairing = validPairing(local.pendingClipperPairing); pairedApiUrl = local.clipperSettings?.apiUrl ?? null
+  if (sessionElsewhere) setStatus(sessionElsewhereMessage(form.apiUrl.value))
   // Shown at once from storage; the worker's expiry follows without holding up the popup.
   pendingRetries = await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures()
   const stored = (await chrome.storage.session.get({ pendingMfa: null })).pendingMfa; if (stored?.mfaId && !currentSession) pendingMfa = stored
@@ -132,7 +142,7 @@ function showHandoff(handoff) {
 }
 
 async function handleOAuthSignIn(provider) {
-  try { setBusy(true); setBusyStatus('Finish signing in in the new window...'); const settings = await readSettings(); const response = await chrome.runtime.sendMessage({ type: 'AURORA_OAUTH_SIGN_IN', provider, apiUrl: settings.apiUrl }); if (response?.ok) { currentSession = validSession((await chrome.storage.local.get({ session: null })).session); setStatus('Signed in to Aurora.', 'success'); void loadWorkspaces(); return } if (response?.cancelled) { setStatus(''); return } if (response?.mfa) { pendingMfa = (await chrome.storage.session.get({ pendingMfa: null })).pendingMfa; setStatus(''); render(); form.mfaCode.focus(); return } if (response?.handoff) { showHandoff(response.handoff); return } throw new Error(response?.error || 'Sign-in failed.') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
+  try { setBusy(true); setBusyStatus('Finish signing in in the new window...'); const settings = await readSettings(); const response = await chrome.runtime.sendMessage({ type: 'AURORA_OAUTH_SIGN_IN', provider, apiUrl: settings.apiUrl }); if (response?.ok) { takeSession((await chrome.storage.local.get({ session: null })).session); setStatus('Signed in to Aurora.', 'success'); void loadWorkspaces(); return } if (response?.cancelled) { setStatus(''); return } if (response?.mfa) { pendingMfa = (await chrome.storage.session.get({ pendingMfa: null })).pendingMfa; setStatus(''); render(); form.mfaCode.focus(); return } if (response?.handoff) { showHandoff(response.handoff); return } throw new Error(response?.error || 'Sign-in failed.') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
 }
 
 // The worker lists the workspaces with the signed-in session, so the user needs no Workspace ID.
@@ -140,7 +150,9 @@ async function loadWorkspaces() {
   if (!currentSession) return
   const response = await chrome.runtime.sendMessage({ type: 'AURORA_LIST_WORKSPACES' }).catch((error) => ({ ok: false, error: error.message }))
   if (!response?.ok) {
-    if (response?.status === 401) { await clearSession(); setStatus('Your Aurora session has ended. Sign in again.', 'error'); return }
+    // The worker signed out if the refused session was still the one stored
+    // (background.js); a sign-in made since stays.
+    if (response?.status === 401) { if (!takeSession((await chrome.storage.local.get({ session: null })).session)) { forgetSession(); setStatus(sessionElsewhere ? sessionElsewhereMessage(form.apiUrl.value) : SESSION_ENDED, sessionElsewhere ? 'info' : 'error') } return }
     const problem = workspaceLoadProblem(response); setStatus(problem.message, 'error'); if (problem.reload) setStatusAction('Open extensions page', () => chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` })); return
   }
   sessionWorkspaces = response.workspaces; workspacesLoaded = true
@@ -168,8 +180,12 @@ async function readSettings(requireWorkspace = false) {
 
 async function previewPage() { try { const page = await captureActivePage(); currentPage = page; form.previewTitle.textContent = page.title || 'Current browser tab'; form.previewUrl.textContent = page.url || 'Ready to capture' } catch { form.previewUrl.textContent = 'Open a page to preview it here' } }
 async function captureActivePage() { const response = await chrome.runtime.sendMessage({ type: 'AURORA_CAPTURE_ACTIVE_TAB' }); if (!response?.ok) throw new Error(response?.error || 'Could not inspect the current tab.'); return response.page }
-async function saveSession(session) { currentSession = session; pendingMfa = null; await chrome.storage.session.remove('pendingMfa'); await chrome.storage.local.set({ session }); render(); void loadWorkspaces() }
-async function clearSession() { currentSession = null; sessionWorkspaces = []; workspacesLoaded = false; duplicateId = null; populateWorkspacePicker(); pendingMfa = null; await chrome.storage.session.remove('pendingMfa'); await chrome.storage.local.remove('session'); render() }
+async function saveSession(session) { takeSession(session); pendingMfa = null; await chrome.storage.session.remove('pendingMfa'); await chrome.storage.local.set({ session }); render(); void loadWorkspaces() }
+const SESSION_ENDED = 'Your Aurora session has ended. Sign in again.'
+function resetWorkspaces() { sessionWorkspaces = []; workspacesLoaded = false; duplicateId = null; populateWorkspacePicker() }
+// Shows the person signed out here; what is stored is left as it is.
+function forgetSession() { currentSession = null; resetWorkspaces(); render() }
+async function clearSession() { forgetSession(); sessionElsewhere = false; pendingMfa = null; await chrome.storage.session.remove('pendingMfa'); await chrome.storage.local.remove('session'); render() }
 
 async function handleSignIn() {
   try { setBusy(true); setBusyStatus('Signing in...'); const settings = await readSettings(); const email = form.email.value.trim(); const password = form.password.value; if (!email || !password) throw new Error('Email and password are required.'); const result = await signIn({ apiUrl: settings.apiUrl, email, password }); form.password.value = ''; if (result.status === 'mfa_required') { pendingMfa = result.challenge; render(); form.mfaCode.focus(); return } await saveSession(result.session); setStatus('Signed in to Aurora.', 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
@@ -179,18 +195,20 @@ async function handleMfaEmail() { if (!pendingMfa?.mfaId) return; try { setBusy(
 async function handleMfaVerify() { if (!pendingMfa?.mfaId) return; try { setBusy(true); setBusyStatus('Verifying code...'); const settings = await readSettings(); const method = form.mfaMethod.value || pendingMfa.preferredMethod; if (method === 'email_otp' && !pendingMfa.otpId) pendingMfa = { ...pendingMfa, ...await requestEmailCode({ apiUrl: settings.apiUrl, email: pendingMfa.email || form.email.value.trim(), mfaId: pendingMfa.mfaId }) }; const session = await verifyMfa({ apiUrl: settings.apiUrl, mfaId: pendingMfa.mfaId, otpId: pendingMfa.otpId, method, code: form.mfaCode.value.trim() }); pendingMfa = null; form.mfaCode.value = ''; await saveSession(session); setStatus('Signed in to Aurora.', 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) } }
 
 function appUrl() { return appUrlFor(form.apiUrl.value) }
-// The pairing start uses the account session's access token. If AuroraCloud
-// refuses it, the worker refreshes the session once (and signs out if that is
-// refused too, as the workspace list does), and the start is tried again.
+// The pairing start uses the account session, which goes only to the
+// AuroraCloud that issued it (startClipperPairing in clipperApi.js). If
+// AuroraCloud refuses it, the worker refreshes the session once (and signs out
+// if that is refused too, as the workspace list does), and the start is tried
+// again.
 async function startPairing(api, input) {
-  const used = currentSession.accessToken
-  try { return await api.startClipperPairing({ ...input, sessionToken: used }) } catch (error) {
+  const used = currentSession
+  try { return await api.startClipperPairing({ ...input, session: used }) } catch (error) {
     if (!accountSessionRefused(error)) throw error
     const listed = await chrome.runtime.sendMessage({ type: 'AURORA_LIST_WORKSPACES' }).catch(() => null)
-    if (accountSessionRefused(listed)) { await clearSession(); throw new Error('Your Aurora session has ended. Sign in again.') }
-    currentSession = validSession((await chrome.storage.local.get({ session: null })).session)
-    if (!currentSession?.accessToken || currentSession.accessToken === used) throw error
-    return api.startClipperPairing({ ...input, sessionToken: currentSession.accessToken })
+    const now = takeSession((await chrome.storage.local.get({ session: null })).session)
+    if (accountSessionRefused(listed) && !now) { forgetSession(); throw new Error(SESSION_ENDED) }
+    if (!now?.accessToken || now.accessToken === used.accessToken) throw error
+    return api.startClipperPairing({ ...input, session: now })
   }
 }
 
@@ -215,7 +233,7 @@ async function pollPairing() {
 // session or credentials in storage, so the popup reloads them afterwards.
 async function reloadCaptureState() {
   const local = await chrome.storage.local.get({ session: null, clipperCredentials: null, clipperAuthorizations: {}, clipperSettings: null })
-  currentSession = validSession(local.session); currentCredentials = validCredentials(local.clipperCredentials); authorizations = validAuthorizations(local.clipperAuthorizations); pairedApiUrl = local.clipperSettings?.apiUrl ?? null
+  takeSession(local.session); currentCredentials = validCredentials(local.clipperCredentials); authorizations = validAuthorizations(local.clipperAuthorizations); pairedApiUrl = local.clipperSettings?.apiUrl ?? null
   const expired = await loadRetries(); populateWorkspacePicker()
   return expired
 }
@@ -287,6 +305,18 @@ function showPairingEnded({ waitingCaptureId = null, pairedAgain = false } = {},
   setStatus(pairingEndedMessage({ signedIn, waiting }), 'error'); if (signedIn) setStatusAction('Pair again', () => { setStatus(''); return handlePair() })
 }
 
+// A new address in Connection settings. A session issued by another address
+// is not used there, so the person is asked to sign in again; setting its
+// address back uses it again. The address is saved with the next sign-in,
+// clip or pairing (readSettings).
+async function addressChanged() {
+  const before = currentSession?.refreshToken ?? null
+  takeSession((await chrome.storage.local.get({ session: null })).session)
+  if ((currentSession?.refreshToken ?? null) === before) { if (sessionElsewhere) setStatus(sessionElsewhereMessage(form.apiUrl.value)); return }
+  resetWorkspaces(); setStatus(sessionElsewhere ? sessionElsewhereMessage(form.apiUrl.value) : ''); render()
+  if (currentSession) void loadWorkspaces()
+}
+
 function showSaved(message, objectId, apiUrl = form.apiUrl.value) { setStatus(message, 'success'); if (objectId) setStatusAction('Open in Aurora', () => chrome.tabs.create({ url: objectUrl(apiUrl, objectId) })) }
 
 async function retryCapture() {
@@ -301,9 +331,10 @@ async function clip(mode) {
     await chrome.storage.session.remove('lastCapture'); await reloadCaptureState()
     // A 401 for the clipper's own capture token ends only its pairing; a 401
     // for the account session signs the person out. The worker says which
-    // credential the refused request was made with.
+    // credential the refused request was made with, and has signed out if the
+    // refused session was still the one stored (background.js).
     if (capturePairingRefused(response)) { showPairingEnded(response, response.error); return }
-    if (!response?.ok) { if (accountSessionRefused(response) && currentSession) await clearSession(); throw new Error(response?.error || 'Capture failed.') }
+    if (!response?.ok) { if (accountSessionRefused(response) && !currentSession) forgetSession(); throw new Error(response?.error || 'Capture failed.') }
     form.note.value = ''; form.tags.value = ''; if (response.path === 'quick') duplicateId = response.objectId
     const message = response.path === 'encrypted' ? encryptedCaptureSuccessMessage() : 'Saved to Aurora Inbox.'
     showSaved(response.notice ? `${message} ${response.notice}` : message, response.objectId)
@@ -312,5 +343,6 @@ async function clip(mode) {
 
 form.signIn.addEventListener('click', handleSignIn); form.statusAction.addEventListener('click', () => statusActionHandler?.()); form.signOut.addEventListener('click', () => clearSession()); form.pairClipper.addEventListener('click', handlePair); form.requestEmailCode.addEventListener('click', handleMfaEmail); form.verifyMfa.addEventListener('click', handleMfaVerify); form.cancelMfa.addEventListener('click', () => { pendingMfa = null; form.mfaCode.value = ''; void chrome.storage.session.remove('pendingMfa'); render() }); for (const button of clipButtons) button.addEventListener('click', () => clip(button.dataset.mode)); form.duplicateOpen.addEventListener('click', () => chrome.tabs.create({ url: objectUrl(form.apiUrl.value, duplicateId) })); form.retryCapture.addEventListener('click', retryCapture); form.openAurora.addEventListener('click', () => chrome.tabs.create({ url: appUrl() })); form.cancelPairing.addEventListener('click', async () => { pendingPairing = null; if (pairingTimer) clearTimeout(pairingTimer); pairingTimer = null; await chrome.storage.local.remove('pendingClipperPairing'); render() }); form.signOutReady.addEventListener('click', () => { void confirmDisconnect().catch((error) => setStatus(error.message || String(error), 'error')) }); form.clearRetries.addEventListener('click', () => { void confirmDisconnect().catch((error) => setStatus(error.message || String(error), 'error')) }); form.workspaceSelect.addEventListener('change', () => { form.workspaceId.value = form.workspaceSelect.value; void chrome.storage.sync.set({ workspaceId: form.workspaceId.value }); render(); void findDuplicate() });
 // A provider sign-in finishes in the background; pick up its session if the popup is still open.
-chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && changes.session) { currentSession = validSession(changes.session.newValue); render() } if (area === 'session' && changes.pendingMfa) { pendingMfa = changes.pendingMfa.newValue?.mfaId ? changes.pendingMfa.newValue : null; render() } })
+form.apiUrl.addEventListener('change', () => { void addressChanged().catch((error) => setStatus(error.message || String(error), 'error')) })
+chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && changes.session) { takeSession(changes.session.newValue); render() } if (area === 'session' && changes.pendingMfa) { pendingMfa = changes.pendingMfa.newValue?.mfaId ? changes.pendingMfa.newValue : null; render() } })
 loadSettings().catch((error) => setStatus(error.message || String(error), 'error'))

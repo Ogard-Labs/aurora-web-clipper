@@ -28,7 +28,12 @@ the active tab permission is granted.
 - `chrome.storage.sync` stores the API URL and Workspace ID so those connection
   settings can follow the browser profile where extension sync is enabled.
 - `chrome.storage.local` stores the interactive session while you are signed in
-  to the clipper (completing a pairing removes it), and the scoped clipper
+  to the clipper (completing a pairing removes it), with the API URL that
+  issued it. The session is sent only to that API URL. If the API URL in
+  Connection settings changes, the clipper asks you to sign in again there and
+  never sends the earlier session to the new address; it stays unused in the
+  browser until you sign in again or set the earlier address back. A 401 from
+  any other address signs nobody out. The storage also holds the scoped clipper
   credentials, authorization metadata, and encrypted retry envelopes of
   encrypted capture. The capture token is sent only to the AuroraCloud this
   browser was paired with, even if the API URL in Connection settings changes.
@@ -86,7 +91,8 @@ terms apply to data sent there.
   fails, isn't possible, or gives a token that is refused too, the clipper
   removes its scoped credentials and workspace authorizations from this
   browser and offers to pair again. A refused capture token never signs the
-  clipper out of Aurora; a refused account session does. The interactive
+  clipper out of Aurora; a refused account session does, but only the session
+  that was refused, and only by the API URL that issued it. The interactive
   Aurora session, if there is one, stays. Clips still waiting to be sent stay
   too, so Retry pending capture can send them after pairing again with the
   same account; **Clear waiting clips** removes them.

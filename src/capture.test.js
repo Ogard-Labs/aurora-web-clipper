@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { CaptureBlockedError, NO_ARTICLE_NOTICE, TAGS_NOT_SEALED_NOTICE, clipContent, encryptedCapture, findExistingClip, normalizeUrl, objectTypeFor, parseTags, quickCapture, selectionContent } from './capture.js'
 
-const session = { accessToken: 'access', refreshToken: 'refresh', user: null }
+const session = { accessToken: 'access', refreshToken: 'refresh', user: null, apiUrl: 'https://api.aurora.ink' }
 const page = { title: 'Example', url: 'https://example.com/a', description: 'About it', selection: 'Hello world', selectionNodes: [] }
 
 function jsonResponse(status, payload) {
