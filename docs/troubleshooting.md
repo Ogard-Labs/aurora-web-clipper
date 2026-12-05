@@ -36,6 +36,25 @@
 - If the clipper says authorization is stale, disconnect it and pair again. A
   workspace administrator may have revoked this browser or rotated its capture
   key.
+- If the clipper says Aurora no longer accepts this browser's encrypted
+  capture, its own capture token was refused (revoked, or expired after a long
+  time unused). Encrypted capture is turned off in this browser. If you are
+  signed in to the clipper, that sign-in stays: select **Pair again**.
+  Otherwise sign in and select **Enable encrypted capture**. Approve the new
+  code in Aurora, then select **Retry pending capture** if a clip is waiting.
+- If the clipper says this browser was paired again while a clip was on its
+  way, the new pairing is in place and encrypted capture is still on. There is
+  no need to disconnect: select **Retry pending capture** if the message says
+  to; otherwise clip again.
+- If the clipper says encrypted capture is paired with another API URL, the API
+  URL in Connection settings was changed after pairing. The clipper sends its
+  capture token only to the server it was paired with: set that URL again, or
+  disconnect and pair with the new server. Disconnecting clears clips still
+  waiting to be sent.
+- If **Retry pending capture** says a clip was saved under an earlier pairing
+  of this browser, it was saved for another Aurora account or another server.
+  This pairing can't send it; it moves behind the other waiting clips and is
+  removed after 7 days, or when you disconnect or clear waiting clips.
 - A successful encrypted clip may briefly show as pending. It appears in Inbox
   after a trusted Aurora client unlocks and materializes the workspace.
 - An encrypted clip that could not be sent waits for **Retry pending capture**

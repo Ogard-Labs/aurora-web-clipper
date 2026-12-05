@@ -12,6 +12,34 @@ export function encryptedCaptureSuccessMessage() {
   return 'Encrypted clip queued. It will appear after Aurora unlocks this workspace.'
 }
 
+// A clip, menu clip or retry answered 401 for the clipper's own capture
+// token: only the pairing has ended. Told apart from the account session's
+// 401 by the credential the request was made with, never by its message.
+export function capturePairingRefused(response) {
+  return response?.status === 401 && response?.credential === 'clipper'
+}
+
+// A 401 for the person's account session: they are signed out, as before.
+export function accountSessionRefused(response) {
+  return response?.status === 401 && response?.credential === 'session'
+}
+
+// `waiting`: a clip that wasn't sent waits in this browser, and pairing again
+// with the same account lets Retry pending capture send it.
+export function pairingEndedMessage({ signedIn, waiting = false }) {
+  const ended = "The clip wasn't sent: Aurora no longer accepts this browser's encrypted capture, so it was turned off here."
+  const retry = waiting ? ', then use Retry pending capture' : ''
+  return signedIn ? `${ended} You're still signed in. Pair this browser again${retry}.` : `${ended} Sign in and pair this browser again${retry}.`
+}
+
+// The worker kept the pairing: this browser was paired again while the
+// refused request was out, so encrypted capture is still on. `waiting` is
+// whether a clip waits that the new pairing can send.
+export function pairedAgainMessage({ waiting = false } = {}) {
+  const sent = "The clip wasn't sent: this browser was paired again while the clip was on its way. Encrypted capture is still on"
+  return waiting ? `${sent}; use Retry pending capture.` : `${sent}. Clip it again.`
+}
+
 const clips = (count) => (count === 1 ? '1 clip' : `${count} clips`)
 
 // Said once, the first time the popup opens after waiting retries expired.

@@ -27,6 +27,8 @@ function serially(run) {
 
 // Disconnect ran (or the pairing was replaced) while a clip or retry was in
 // progress: it neither saves nor sends anything for the pairing that ended.
+// The worker's token memory (clipperApi.js) throws it too, for a request that
+// read a pairing which was turned off in this browser before it refreshed.
 export class ClipperDisconnectedError extends Error {
   constructor() {
     super('Encrypted capture was turned off in this browser, so the clip was not sent.')
@@ -58,6 +60,31 @@ export class ClipperRetryGoneError extends Error {
 // older build have none, and match only credentials that have none either.
 function samePairing(stored, expected) {
   return Boolean(stored) && typeof stored.clientId === 'string' && stored.clientId === expected?.clientId && (stored.pairingId ?? null) === (expected?.pairingId ?? null)
+}
+
+// The same AuroraCloud, written with or without a trailing slash.
+export function sameApiUrl(left, right) {
+  const normalized = (value) => String(value ?? '').trim().replace(/\/+$/, '')
+  return normalized(left) === normalized(right)
+}
+
+// Whether a waiting retry can be sent with this pairing's tokens: it was saved
+// under the same client, and for the AuroraCloud this browser is paired with
+// (`pairedApiUrl`, from clipperSettings; a pairing stored by an older build
+// may not say). Pairing again as the same person keeps the client, so their
+// clips still go. Another pairing's clip would send these tokens to its own
+// server, and a 401 from there would end this pairing. The popup asks the same
+// before it suggests Retry pending capture.
+export function retryFitsPairing(context, credentials, pairedApiUrl = null) {
+  if (typeof credentials?.clientId !== 'string' || context?.clientId !== credentials.clientId) return false
+  return !pairedApiUrl || sameApiUrl(pairedApiUrl, context.apiUrl)
+}
+
+// Whether `stored` is exactly the pairing a request was made with: the same
+// client and pairing ID, and the same refresh token (a request made without
+// one is not taken for a pairing that has one).
+export function isPairing(stored, pairing) {
+  return samePairing(stored, pairing) && (stored.refreshToken ?? null) === (pairing?.refreshToken ?? null)
 }
 
 async function storedPairing(storage) {
@@ -238,17 +265,31 @@ export function createClipperState({ storage, now = () => Date.now() }) {
         await stillWaiting(storage, captures, captures.findIndex((item) => item.context.captureId === captureId), now())
       })
     },
-    // AuroraCloud refused this pairing for a workspace (403): its credentials
-    // and that workspace's authorization go, but only if the pairing the
-    // request was made with is still the stored one.
-    dropRefusedAuthorization(workspaceId, pairing) {
+    // AuroraCloud refused the capture token of `pairing`, the credentials the
+    // request was made with (their refresh token as it was when refused). It
+    // ends only while that pairing is still the stored one: the same client
+    // and pairing ID (a pairing made again meanwhile has a new pairing ID),
+    // and the same refresh token (a request made without one is not taken
+    // for a pairing that has one). With nothing stored there is nothing left
+    // to end, and nothing is written back after Disconnect. `beforeRemoving`
+    // runs first, in the queue. A 401 removes the credentials and every
+    // workspace authorization made under them, in one write. A 403 removes the
+    // credentials and that workspace's authorization; the others stay.
+    endRefusedPairing({ status, workspaceId = null, pairing, beforeRemoving }) {
       return serially(async () => {
-        if (!samePairing(await storedPairing(storage), pairing)) return
+        const stored = await storedPairing(storage)
+        if (!isPairing(stored, pairing)) return false
+        beforeRemoving?.()
+        if (status === 401) {
+          await storage.remove([CREDENTIALS_KEY, AUTHORIZATIONS_KEY])
+          return true
+        }
         const current = await storage.get([AUTHORIZATIONS_KEY])
         const authorizations = { ...(record(current[AUTHORIZATIONS_KEY]) || {}) }
         delete authorizations[workspaceId]
         await storage.remove(CREDENTIALS_KEY)
         await storage.set({ [AUTHORIZATIONS_KEY]: authorizations })
+        return true
       })
     },
     openPreparedPayload(prepared) {

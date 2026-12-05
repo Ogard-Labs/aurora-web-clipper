@@ -1,11 +1,19 @@
 import { DEFAULT_API_URL, listWorkspacesWithSession, normalizeApiUrl } from './auth.js'
-import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, retryPreparedCapture } from './capture.js'
+import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, endRefusedPairing, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, retryPreparedCapture } from './capture.js'
 import { CLIP_PAGE_COMMAND, MENU_ITEMS, SUCCESS_BADGE_MS, badgeFor, requestFromMenu } from './menus.js'
 import { OAuthCancelledError, runOAuthSignIn } from './oauth.js'
-import { RETRY_KEY, createClipperState } from './clipperState.js'
+import { forgetClipperTokens } from './clipperApi.js'
+import { RETRY_KEY, createClipperState, isPairing } from './clipperState.js'
+import { capturePairingRefused } from './popupState.js'
 
 // Every capture, from the popup, the right-click menu or the shortcut, runs
 // through clip() below and reports with report().
+
+// However a pairing ends (refused, Disconnect, the 403 cleanup),
+// the replaced capture tokens this worker remembered go with it.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && 'clipperCredentials' in changes && !changes.clipperCredentials.newValue) forgetClipperTokens(changes.clipperCredentials.oldValue?.refreshToken ?? null)
+})
 
 // Waiting retries past their time limit are dropped by an hourly alarm that
 // exists only while a clip waits, and also when the browser starts, after an
@@ -72,8 +80,37 @@ chrome.commands.onCommand.addListener((command, tab) => {
   if (command === CLIP_PAGE_COMMAND && typeof tab?.id === 'number') void runAndReport({ mode: 'page', tabId: tab.id, windowId: tab.windowId })
 })
 
+// `credential` says which credential a refused request was made with (see
+// ClipperApiError in clipperApi.js), so the popup never takes a refused
+// capture token for a refused account session.
 function errorResponse(error) {
-  return { ok: false, error: error instanceof Error ? error.message : String(error), code: error?.code ?? null, status: error?.status ?? null }
+  return { ok: false, error: error instanceof Error ? error.message : String(error), code: error?.code ?? null, status: error?.status ?? null, credential: error?.credential ?? null }
+}
+
+// AuroraCloud refused the clipper's own capture token (and a refresh failed,
+// or the refreshed token was refused too), so the pairing has ended: its
+// credentials and every workspace authorization made under them go. The
+// refused request's own cleanup in capture.js has usually done this already.
+// A request that had no access token at all never reached AuroraCloud, but it
+// still ends the pairing here. The account session stays. A pairing that
+// replaced the refused one while the request was out (paired again) stays
+// too. It runs in the same queue as Disconnect and every other write of the
+// pairing (clipperState.js). The answer says whether another pairing is stored
+// now (`pairedAgain`), so the popup never takes a refused pairing it couldn't
+// remove for a new one.
+async function endPairingIfRefused(error) {
+  if (!capturePairingRefused(error)) return {}
+  try {
+    await endRefusedPairing(retryState(), error)
+  } catch {
+    // Storage failed; the next request is refused the same way.
+  }
+  try {
+    const { clipperCredentials } = await chrome.storage.local.get({ clipperCredentials: null })
+    return { pairedAgain: Boolean(clipperCredentials) && !isPairing(clipperCredentials, error.pairingUsed) }
+  } catch {
+    return { pairedAgain: false }
+  }
 }
 
 async function activeTab() {
@@ -143,7 +180,7 @@ async function rememberClip(workspaceId, url, objectId) {
 async function save(context, request, page, image = null) {
   const { mode } = request
   if (context.authorization) {
-    const result = await encryptedCapture({ storage: chrome.storage.local, apiUrl: context.apiUrl, credentials: context.credentials, authorization: context.authorization, workspaceId: context.workspaceId, mode, page, note: request.note, tags: request.tags })
+    const result = await encryptedCapture({ storage: chrome.storage.local, apiUrl: context.apiUrl, credentials: context.credentials, authorization: context.authorization, workspaceId: context.workspaceId, mode, page, note: request.note, tags: request.tags, onWaiting: request.onWaiting })
     return { objectId: result.objectId, path: 'encrypted', notice: result.notice }
   }
   const result = await quickCapture({ apiUrl: context.apiUrl, session: context.session, workspaceId: context.workspaceId, mode, page, note: request.note, tags: request.tags, image, onSession: saveSession })
@@ -211,7 +248,7 @@ async function finishCrop(message, sender) {
 async function report(result, tabId) {
   const { apiUrl } = await chrome.storage.sync.get({ apiUrl: DEFAULT_API_URL })
   const message = result.ok ? (result.path === 'encrypted' ? 'Encrypted clip queued. It will appear after Aurora unlocks this workspace.' : 'Saved to Aurora Inbox.') : result.error
-  await chrome.storage.session.set({ lastCapture: { ok: result.ok, message, notice: result.notice ?? null, objectId: result.objectId ?? null, apiUrl: normalizeApiUrl(apiUrl), at: Date.now() } })
+  await chrome.storage.session.set({ lastCapture: { ok: result.ok, message, notice: result.notice ?? null, objectId: result.objectId ?? null, apiUrl: normalizeApiUrl(apiUrl), status: result.status ?? null, credential: result.credential ?? null, waitingCaptureId: result.waitingCaptureId ?? null, pairedAgain: result.pairedAgain === true, at: Date.now() } })
   if (typeof tabId !== 'number') return
   const badge = badgeFor(result)
   await chrome.action.setBadgeBackgroundColor({ tabId, color: badge.color })
@@ -219,12 +256,17 @@ async function report(result, tabId) {
   if (result.ok) setTimeout(() => { void chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {}) }, SUCCESS_BADGE_MS)
 }
 
+// A failed clip says whether it waits to be sent (`waitingCaptureId`), so
+// the popup suggests Retry pending capture only for a clip that does, and,
+// when AuroraCloud refused the capture token, whether this browser was paired
+// again meanwhile (`pairedAgain`).
 async function runAndReport(request) {
   let response
+  let waitingCaptureId = null
   try {
-    response = { ok: true, ...(await clip(request)) }
+    response = { ok: true, ...(await clip({ ...request, onWaiting: (captureId) => { waitingCaptureId = captureId } })) }
   } catch (error) {
-    response = errorResponse(error)
+    response = { ...errorResponse(error), waitingCaptureId, ...(await endPairingIfRefused(error)) }
   }
   if (!response.pending) await report(response, response.tabId ?? request.tabId).catch(() => {})
   return response
@@ -255,6 +297,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void finishCrop(message, sender)
     return false
   }
+  // Everything else comes from the popup. The crop overlay above is the only
+  // script the clipper puts into a page that sends messages, and a page's tab
+  // may not ask the worker to clip, retry, clear waiting clips, or use the
+  // account session.
+  if (sender.tab !== undefined) return false
   if (message?.type === 'AURORA_CAPTURE_ACTIVE_TAB') {
     activeTab().then((tab) => readTab(tab.id, 0)).then((page) => sendResponse({ ok: true, page }), (error) => sendResponse(errorResponse(error)))
     return true
@@ -271,33 +318,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     findClip(message.url).then((result) => sendResponse({ ok: true, ...result }), (error) => sendResponse(errorResponse(error)))
     return true
   }
-  // Only the popup sends these two; the scripts the clipper puts into a page
-  // run in that page's tab and may not (one clears every waiting clip).
-  const fromPopup = sender.tab === undefined
   // The popup asks when it opens and after each clip or retry: retries past
   // their time limit are dropped, and it says how many, once.
-  if (message?.type === 'AURORA_EXPIRE_RETRIES' && fromPopup) {
+  if (message?.type === 'AURORA_EXPIRE_RETRIES') {
     expireRetries().then(() => retryState().peekDroppedCount())
       .then(({ count, through }) => sendResponse({ ok: true, dropped: count, through }), (error) => sendResponse(errorResponse(error)))
     return true
   }
   // The popup has shown that many; the next opening says only newer ones.
-  if (message?.type === 'AURORA_RETRIES_NOTICE_SHOWN' && fromPopup) {
+  if (message?.type === 'AURORA_RETRIES_NOTICE_SHOWN') {
     retryState().acknowledgeDroppedCount(message.through)
       .then(() => sendResponse({ ok: true }), (error) => sendResponse(errorResponse(error)))
     return true
   }
   // Clears only if the clips waiting are still the ones the person was told
   // about; otherwise the popup gets the clips waiting now and asks again.
-  if (message?.type === 'AURORA_DISCONNECT' && fromPopup) {
+  if (message?.type === 'AURORA_DISCONNECT') {
     retryState().disconnect({ expectedCaptureIds: message.expectedCaptureIds })
       .then((result) => sendResponse({ ok: true, ...result }), (error) => sendResponse(errorResponse(error)))
     return true
   }
   if (message?.type === 'AURORA_RETRY_CAPTURE') {
+    let waitingCaptureId = null
     chrome.storage.local.get({ clipperCredentials: null })
-      .then(({ clipperCredentials }) => retryPreparedCapture({ storage: chrome.storage.local, credentials: clipperCredentials }))
-      .then((result) => sendResponse({ ok: true, captureId: result?.captureId ?? null }), (error) => sendResponse(errorResponse(error)))
+      .then(({ clipperCredentials }) => retryPreparedCapture({ storage: chrome.storage.local, credentials: clipperCredentials, onWaiting: (captureId) => { waitingCaptureId = captureId } }))
+      .then((result) => sendResponse({ ok: true, captureId: result?.captureId ?? null }), async (error) => {
+        sendResponse({ ...errorResponse(error), waitingCaptureId, ...(await endPairingIfRefused(error)) })
+      })
     return true
   }
   return false
@@ -308,8 +355,8 @@ let oauthSignInRunning = false
 // The sign-in runs here, not in the popup: Chrome closes the popup as soon as
 // the provider window takes focus. The popup reads the stored session when it
 // opens again.
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type !== 'AURORA_OAUTH_SIGN_IN') return false
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== 'AURORA_OAUTH_SIGN_IN' || sender.id !== chrome.runtime.id || sender.tab !== undefined) return false
   if (oauthSignInRunning) {
     sendResponse({ ok: false, error: 'A sign-in window is already open.' })
     return false

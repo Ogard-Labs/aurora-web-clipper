@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ClipperDisconnectedError, ClipperRetryGoneError, RETRY_MAX_AGE_MS, createClipperState } from './clipperState.js'
+import { ClipperDisconnectedError, ClipperRetryGoneError, RETRY_MAX_AGE_MS, createClipperState, retryFitsPairing, sameApiUrl } from './clipperState.js'
 
 // Waiting retries and the key their stored clips are encrypted with are
 // dropped after RETRY_MAX_AGE_MS and on Disconnect (AUR-218).
@@ -216,15 +216,18 @@ test("a workspace AuroraCloud refused is dropped only for the pairing the reques
   const storage = memoryStorage({ clipperAuthorizations: authorizations })
   const state = createClipperState({ storage })
   // A refusal for a pairing that is gone (Disconnect, or a new pairing) changes nothing.
-  await state.dropRefusedAuthorization(workspaceId, { ...pairing, clientId: 'clipper_client_old' })
+  assert.equal(await state.endRefusedPairing({ status: 403, workspaceId, pairing: { ...pairing, clientId: 'clipper_client_old' } }), false)
+  // Nor does one made with tokens this pairing has since replaced.
+  assert.equal(await state.endRefusedPairing({ status: 403, workspaceId, pairing: { ...pairing, refreshToken: 'aur_clip_r_replaced' } }), false)
   assert.deepEqual(storage.data.clipperAuthorizations, authorizations)
   assert.ok(storage.data.clipperCredentials)
-  await state.dropRefusedAuthorization(workspaceId, pairing)
+  assert.equal(await state.endRefusedPairing({ status: 403, workspaceId, pairing }), true)
   assert.equal('clipperCredentials' in storage.data, false)
   assert.deepEqual(Object.keys(storage.data.clipperAuthorizations), ['ws_other_test'])
   // After Disconnect nothing is written back.
   await state.disconnect()
-  await state.dropRefusedAuthorization('ws_other_test', pairing)
+  assert.equal(await state.endRefusedPairing({ status: 403, workspaceId: 'ws_other_test', pairing }), false)
+  assert.equal(await state.endRefusedPairing({ status: 401, pairing }), false)
   assert.deepEqual(Object.keys(storage.data), [])
 })
 
@@ -422,7 +425,8 @@ test('a clip from before the same person paired again saves, refreshes and clean
   await assert.rejects(state.saveCredentials({ ...before, accessToken: 'aur_clip_a_x', refreshToken: 'aur_clip_r_x' }), ClipperDisconnectedError)
   await assert.rejects(state.saveAuthorization(workspaceId, authorization, before), ClipperDisconnectedError)
   await assert.rejects(state.checkRetryCanBeSent('capture_old', before), ClipperDisconnectedError)
-  await state.dropRefusedAuthorization(workspaceId, before)
+  assert.equal(await state.endRefusedPairing({ status: 403, workspaceId, pairing: before }), false)
+  assert.equal(await state.endRefusedPairing({ status: 401, pairing: before }), false)
   assert.deepEqual(storage.data.clipperCredentials, after)
   assert.deepEqual(storage.data.clipperAuthorizations, { [workspaceId]: authorization })
   assert.equal('clipperRetryCaptures' in storage.data, false)
@@ -447,4 +451,16 @@ test('a late acknowledgement of an older count does not bring back what was said
   await state.acknowledgeDroppedCount(newer.through)
   await state.acknowledgeDroppedCount(older.through)
   assert.equal((await state.peekDroppedCount()).count, 0)
+})
+
+test('a waiting clip is sent only with a pairing of the same client and AuroraCloud (AUR-219)', () => {
+  const context = contextFor('capture_fits')
+  assert.equal(retryFitsPairing(context, pairing, 'https://api.aurora.ink'), true)
+  assert.equal(retryFitsPairing(context, { ...pairing, pairingId: 'pairing-again' }, 'https://api.aurora.ink/'), true, 'the same person paired again, URL written with a slash')
+  assert.equal(retryFitsPairing(context, pairing, null), true, 'a pairing from an older build that names no server')
+  assert.equal(retryFitsPairing(context, { ...pairing, clientId: 'clipper_client_2' }, 'https://api.aurora.ink'), false, 'another client')
+  assert.equal(retryFitsPairing(context, pairing, 'https://api.other.example'), false, 'another AuroraCloud')
+  assert.equal(retryFitsPairing(context, null, 'https://api.aurora.ink'), false, 'no pairing')
+  assert.equal(sameApiUrl(' https://api.aurora.ink// ', 'https://api.aurora.ink'), true)
+  assert.equal(sameApiUrl('https://api.aurora.ink', 'https://api.aurora.ink.example'), false)
 })

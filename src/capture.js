@@ -1,6 +1,6 @@
 import { createRecordWithSession, listWorkspacesWithSession, requestWithSession } from './auth.js'
-import { ClipperApiError, createClipperApi } from './clipperApi.js'
-import { ClipperDisconnectedError, ClipperRetryGoneError, RETRY_MAX_AGE_DAYS, createClipperState } from './clipperState.js'
+import { ClipperApiError, asEndedPairing, createClipperApi, forgetClipperTokens } from './clipperApi.js'
+import { ClipperDisconnectedError, ClipperRetryGoneError, RETRY_MAX_AGE_DAYS, createClipperState, retryFitsPairing, sameApiUrl } from './clipperState.js'
 import { captureEnvelopeVersionFor, sealCapturePayload } from './captureEnvelope.js'
 import { htmlNodesToBlocks } from './tiptapHtml.js'
 
@@ -347,6 +347,22 @@ async function refreshAuthorization({ api, state, workspaceId, pairing }) {
   return next
 }
 
+// AuroraCloud refused the capture token (and a refresh failed, or the
+// refreshed token was refused too): the pairing the request was made with
+// ends, unless another one replaced it while the request was out. Its tokens
+// are noted as refused first, so a refresh answered meanwhile is neither saved
+// nor used, and a clip still holding them is answered as refused. If storage
+// fails, the pairing stays stored, the next request is refused the same way,
+// and this runs again. Returns whether the pairing ended here.
+export function endRefusedPairing(state, error, workspaceId = null) {
+  return state.endRefusedPairing({
+    status: error?.status,
+    workspaceId,
+    pairing: error?.pairingUsed ?? null,
+    beforeRemoving: () => forgetClipperTokens(error?.pairingUsed?.refreshToken ?? null, { refused: true }),
+  })
+}
+
 function scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl }) {
   const state = createClipperState({ storage })
   const api = createClipperApi({
@@ -354,8 +370,9 @@ function scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl }) {
     credentials,
     fetchImpl,
     onCredentials: (next) => state.saveCredentials(next),
-    // In the queue, and only for the pairing this request was made with.
-    onAuthorizationStale: () => state.dropRefusedAuthorization(workspaceId, credentials),
+    // In the queue, and only while the pairing this request was made with is
+    // still the stored one (endRefusedPairing in clipperState.js).
+    onAuthorizationStale: (error) => endRefusedPairing(state, error, workspaceId),
   })
   return { state, api }
 }
@@ -372,8 +389,18 @@ async function sealToCaptureKey(payload, captureKey, context) {
   }
 }
 
-export async function encryptedCapture({ storage, apiUrl, credentials, authorization, workspaceId, mode, page, note = '', tags = [], fetchImpl = fetch }) {
+// `onWaiting` hears the capture ID once this clip waits to be sent. When
+// AuroraCloud refuses the capture token, the clip keeps waiting, and the popup
+// suggests Retry pending capture only for a refused clip that waits.
+export async function encryptedCapture({ storage, apiUrl, credentials, authorization, workspaceId, mode, page, note = '', tags = [], fetchImpl = fetch, onWaiting = () => {} }) {
   if (IMAGE_MODES.has(mode)) throw new CaptureBlockedError("Screenshots aren't available for encrypted workspaces yet.", 'IMAGE_ENCRYPTED')
+  // The capture token goes only to the AuroraCloud this browser was paired
+  // with, never to another API URL set in Connection settings since; that
+  // server's refusal would also end a pairing that is still good.
+  const { clipperSettings } = await storage.get({ clipperSettings: null })
+  if (clipperSettings?.apiUrl && !sameApiUrl(clipperSettings.apiUrl, apiUrl)) {
+    throw new CaptureBlockedError(`Encrypted capture in this browser is paired with ${clipperSettings.apiUrl}. Set that API URL again in Connection settings to clip into this workspace.`, 'PAIRED_WITH_OTHER_API')
+  }
   const captureId = generateId()
   const payload = { version: 1, captureId, objectId: generateId(), objectType: objectTypeFor(mode), title: clipTitle(mode, page), sourceUrl: page.url, description: page.description || null, inbox: true, content: clipContent({ mode, page, note }), capturedAt: new Date().toISOString() }
   let context = { workspaceId, captureId, clientId: credentials.clientId, generation: authorization.captureKey.generation }
@@ -381,38 +408,44 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
   const submit = async (current) => {
     const envelope = await sealToCaptureKey(payload, current.captureKey, context)
     await state.savePreparedCapture({ context: { ...context, apiUrl }, envelope, receipt: null, plaintext: payload, pairing: credentials })
+    onWaiting(captureId)
     await api.submitEncryptedCapture({ workspaceId, captureId, generation: context.generation, envelopeVersion: envelope.version, envelope })
   }
-  try {
-    await submit(authorization)
-  } catch (error) {
-    // After a rotation, or when the saved capture key is one this clipper
-    // can't seal to (nothing was sent), the capture is sealed again to the key
-    // AuroraCloud serves now. A saved key AuroraCloud has since replaced then
-    // never blocks every capture until the clipper is paired again.
-    const rotated = error.status === 409 && error.payload?.code === 'CAPTURE_KEY_ROTATED'
-    const unusable = error instanceof UnusableCaptureKeyError
-    if (!rotated && !unusable) throw error
-    let next
+  const send = async () => {
     try {
-      next = await refreshAuthorization({ api, state, workspaceId, pairing: credentials })
-    } catch (refreshError) {
-      // An unusable saved key kept nothing and sent nothing. If AuroraCloud
-      // can't be asked for the current key (refreshUnavailable), the popup says
-      // why the clip was not sent, not the network's or AuroraCloud's own error.
-      if (unusable && refreshUnavailable(refreshError)) throw error
-      throw refreshError
-    }
-    context = { ...context, generation: next.captureKey.generation }
-    try {
-      await submit(next)
-    } catch (resealError) {
-      // The popup says the clip was not sent, so the first attempt's waiting
-      // copy, sealed for the old key, is not kept either.
-      if (resealError instanceof UnusableCaptureKeyError) await state.clearPreparedCapture(captureId)
-      throw resealError
+      await submit(authorization)
+    } catch (error) {
+      // After a rotation, or when the saved capture key is one this clipper
+      // can't seal to (nothing was sent), the capture is sealed again to the
+      // key AuroraCloud serves now. A saved key AuroraCloud has since replaced
+      // then never blocks every capture until the clipper is paired again.
+      const rotated = error.status === 409 && error.payload?.code === 'CAPTURE_KEY_ROTATED'
+      const unusable = error instanceof UnusableCaptureKeyError
+      if (!rotated && !unusable) throw error
+      let next
+      try {
+        next = await refreshAuthorization({ api, state, workspaceId, pairing: credentials })
+      } catch (refreshError) {
+        // An unusable saved key kept nothing and sent nothing. If AuroraCloud
+        // can't be asked for the current key (refreshUnavailable), the popup
+        // says why the clip was not sent, not the network's or AuroraCloud's
+        // own error.
+        if (unusable && refreshUnavailable(refreshError)) throw error
+        throw refreshError
+      }
+      context = { ...context, generation: next.captureKey.generation }
+      try {
+        await submit(next)
+      } catch (resealError) {
+        // The popup says the clip was not sent, so the first attempt's waiting
+        // copy, sealed for the old key, is not kept either.
+        if (resealError instanceof UnusableCaptureKeyError) await state.clearPreparedCapture(captureId)
+        throw resealError
+      }
     }
   }
+  // A clip whose pairing ended while it was out stops as that pairing ended.
+  await send().catch((error) => { throw asEndedPairing(error, api.getCredentials()) })
   await state.clearPreparedCapture(captureId)
   return { objectId: payload.objectId, captureId, notice: parseTags(tags).length ? TAGS_NOT_SEALED_NOTICE : null }
 }
@@ -454,19 +487,26 @@ async function withBothKeys({ storage, state, prepared, credentials }) {
   }
 }
 
-export async function retryPreparedCapture({ storage, credentials, fetchImpl = fetch, now }) {
+// `onWaiting` hears the capture ID of the retry it tries, which waits until it
+// is sent (see encryptedCapture).
+export async function retryPreparedCapture({ storage, credentials, fetchImpl = fetch, now, onWaiting = () => {} }) {
   const state = createClipperState({ storage, now })
   // A retry past the time limit is dropped, not sent (clipperState.js).
   await state.dropExpiredCaptures()
   const [prepared] = await state.getPreparedCaptures()
   if (!prepared) return null
   const { workspaceId, captureId } = prepared.context
+  onWaiting(captureId)
   // With no pairing stored, encrypted capture is off: nothing is sent or moved.
   if (!credentials?.clientId) throw new ClipperDisconnectedError()
-  // A clip saved under another client (another Aurora account paired this
-  // browser since) can't be sent or sealed again with this pairing's tokens.
+  // A clip saved under another pairing (another client, or another
+  // AuroraCloud) is not sent or sealed again with this pairing's tokens: they
+  // would go to that clip's server, and a 401 from it would end this pairing.
   // It moves behind the others and waits until it is cleared or expires.
-  if (prepared.context.clientId !== credentials.clientId) {
+  // Pairing this browser again with the same account keeps its client, so its
+  // clips still go.
+  const { clipperSettings } = await storage.get({ clipperSettings: {} })
+  if (!retryFitsPairing(prepared.context, credentials, clipperSettings?.apiUrl)) {
     await state.deferPreparedCapture(captureId)
     throw new CaptureBlockedError(otherPairingMessage(), 'RETRY_OTHER_PAIRING')
   }
@@ -491,28 +531,32 @@ export async function retryPreparedCapture({ storage, credentials, fetchImpl = f
       throw error
     }
   }
-  try {
-    await send(await withBothKeys({ storage, state, prepared, credentials }))
-  } catch (error) {
-    if (error.status !== 409 || error.payload?.code !== 'CAPTURE_KEY_ROTATED') throw error
-    if (!prepared.payloadCiphertext) {
-      await state.deferPreparedCapture(captureId)
-      throw error
+  const sendWithRotation = async () => {
+    try {
+      await send(await withBothKeys({ storage, state, prepared, credentials }))
+    } catch (error) {
+      if (error.status !== 409 || error.payload?.code !== 'CAPTURE_KEY_ROTATED') throw error
+      if (!prepared.payloadCiphertext) {
+        await state.deferPreparedCapture(captureId)
+        throw error
+      }
+      const authorization = await refreshAuthorization({ api, state, workspaceId, pairing: credentials })
+      const payload = await deferringIfFails(() => state.openPreparedPayload(prepared))
+      const context = { ...prepared.context, generation: authorization.captureKey.generation }
+      const envelope = await deferringIfFails(() => sealToCaptureKey(payload, authorization.captureKey, context))
+      // Not saved (storage full): sent anyway. The stored copy for the old key
+      // stays until a send succeeds, and a resend is answered as a replay.
+      // After Disconnect, or once the retry is gone, nothing is sent.
+      const resealed = await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload, resealing: true, pairing: credentials })
+        .catch((saveError) => {
+          if (stopsSend(saveError)) throw saveError
+          return { ...prepared, context, envelope }
+        })
+      await send(resealed)
     }
-    const authorization = await refreshAuthorization({ api, state, workspaceId, pairing: credentials })
-    const payload = await deferringIfFails(() => state.openPreparedPayload(prepared))
-    const context = { ...prepared.context, generation: authorization.captureKey.generation }
-    const envelope = await deferringIfFails(() => sealToCaptureKey(payload, authorization.captureKey, context))
-    // Not saved (storage full): sent anyway. The stored copy for the old key
-    // stays until a send succeeds, and a resend is answered as a replay.
-    // After Disconnect, or once the retry is gone, nothing is sent.
-    const resealed = await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload, resealing: true, pairing: credentials })
-      .catch((error) => {
-        if (stopsSend(error)) throw error
-        return { ...prepared, context, envelope }
-      })
-    await send(resealed)
   }
+  // A retry whose pairing ended while it was out stops as that pairing ended.
+  await sendWithRotation().catch((error) => { throw asEndedPairing(error, api.getCredentials()) })
   await state.clearPreparedCapture(captureId)
   return { captureId }
 }

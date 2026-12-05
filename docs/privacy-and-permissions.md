@@ -27,15 +27,18 @@ the active tab permission is granted.
 
 - `chrome.storage.sync` stores the API URL and Workspace ID so those connection
   settings can follow the browser profile where extension sync is enabled.
-- `chrome.storage.local` stores the short-lived interactive session only while
-  pairing, then stores scoped clipper credentials, authorization metadata, and
-  encrypted retry envelopes. A clip waiting to be sent is also kept as a copy
-  encrypted with a key stored beside it in this browser, so anyone who can read
-  this browser profile's extension storage could open it. A waiting clip and
-  its copy are removed once it is sent or cleared, or within an hour after it
-  has waited 7 days (or when the browser next starts, if it was closed then);
-  the key is removed when no clip is left waiting. The popup says how many
-  clips were removed because they waited too long, once.
+- `chrome.storage.local` stores the interactive session while you are signed in
+  to the clipper (completing a pairing removes it), and the scoped clipper
+  credentials, authorization metadata, and encrypted retry envelopes of
+  encrypted capture. The capture token is sent only to the AuroraCloud this
+  browser was paired with, even if the API URL in Connection settings changes.
+  A clip waiting to be sent is also kept as a copy encrypted with a key stored
+  beside it in this browser, so anyone who can read this browser profile's
+  extension storage could open it. A waiting clip and its copy are removed
+  once it is sent or cleared, or within an hour after it has waited 7 days (or
+  when the browser next starts, if it was closed then); the key is removed when
+  no clip is left waiting. The popup says how many clips were removed because
+  they waited too long, once.
 - The email and password entered during sign-in are sent to the configured API
   for authentication; they are not saved in extension storage.
 
@@ -79,6 +82,14 @@ terms apply to data sent there.
 
 - **Sign out** deletes the interactive Aurora session from
   `chrome.storage.local`; it does not revoke an existing scoped pairing.
+- When AuroraCloud refuses the clipper's own capture token, and refreshing it
+  fails, isn't possible, or gives a token that is refused too, the clipper
+  removes its scoped credentials and workspace authorizations from this
+  browser and offers to pair again. A refused capture token never signs the
+  clipper out of Aurora; a refused account session does. The interactive
+  Aurora session, if there is one, stays. Clips still waiting to be sent stay
+  too, so Retry pending capture can send them after pairing again with the
+  same account; **Clear waiting clips** removes them.
 - **Disconnect** removes scoped clipper credentials, workspace authorizations,
   every clip still waiting to be sent, and the browser-local key those clips
   were encrypted with. It asks first and says how many waiting clips it will
