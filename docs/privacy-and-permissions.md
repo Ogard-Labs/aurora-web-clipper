@@ -9,6 +9,7 @@ not include telemetry or analytics.
 
 | Permission | Why it is required |
 | --- | --- |
+| `alarms` | While an encrypted clip waits to be retried, checks once an hour whether it has waited 7 days, so it is removed even if nobody uses the clipper. There is no alarm when nothing waits. |
 | `activeTab` | Gives temporary access to the active page after you open the popup, choose a right-click menu item, or press the shortcut. Screenshots use the same access. |
 | `contextMenus` | Adds Clip page, Clip selection, Clip link and Clip image to the right-click menu. |
 | `scripting` | Runs the clipper's scripts in that page: the page reader (title, URL, description, selection, link text), the screenshot crop overlay, and, for Clip article, the bundled Mozilla Readability. |
@@ -28,8 +29,13 @@ the active tab permission is granted.
   settings can follow the browser profile where extension sync is enabled.
 - `chrome.storage.local` stores the short-lived interactive session only while
   pairing, then stores scoped clipper credentials, authorization metadata, and
-  encrypted retry envelopes. Retry payloads are encrypted with a browser-local
-  key; the extension does not persist capture plaintext.
+  encrypted retry envelopes. A clip waiting to be sent is also kept as a copy
+  encrypted with a key stored beside it in this browser, so anyone who can read
+  this browser profile's extension storage could open it. A waiting clip and
+  its copy are removed once it is sent or cleared, or within an hour after it
+  has waited 7 days (or when the browser next starts, if it was closed then);
+  the key is removed when no clip is left waiting. The popup says how many
+  clips were removed because they waited too long, once.
 - The email and password entered during sign-in are sent to the configured API
   for authentication; they are not saved in extension storage.
 
@@ -73,8 +79,18 @@ terms apply to data sent there.
 
 - **Sign out** deletes the interactive Aurora session from
   `chrome.storage.local`; it does not revoke an existing scoped pairing.
-- **Disconnect** removes scoped clipper credentials and workspace authorizations
-  from this browser. An administrator can also revoke the clipper in Aurora.
+- **Disconnect** removes scoped clipper credentials, workspace authorizations,
+  every clip still waiting to be sent, and the browser-local key those clips
+  were encrypted with. It asks first and says how many waiting clips it will
+  clear. A cleared clip is not sent again, but one whose upload had already
+  started when you confirmed can still arrive, since a request on its way
+  can't be called back. The interactive session, if any, stays, and so do the
+  connection settings and this browser's random device ID and label
+  (`clipperSettings`), which a later pairing reuses. An administrator can also
+  revoke the clipper in Aurora.
+- **Clear waiting clips** shows instead when clips wait but this browser is no
+  longer paired (for example after the pairing was revoked). It clears those
+  clips and their key the same way.
 - **Uninstall** removes the extension and clears its `chrome.storage.local`
   data from that browser profile, including the session. Because connection
   settings use browser sync, they may already exist in another synced browser

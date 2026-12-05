@@ -14,7 +14,7 @@
     "service_worker": "src/background.js",
     "type": "module"
   },
-  "permissions": ["activeTab", "contextMenus", "identity", "scripting", "storage"],
+  "permissions": ["activeTab", "alarms", "contextMenus", "identity", "scripting", "storage"],
   "commands": {
     "clip-page": { "suggested_key": { "default": "Alt+Shift+S" }, "description": "Clip this page to Aurora" }
   },
