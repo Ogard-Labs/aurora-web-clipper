@@ -278,12 +278,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // their time limit are dropped, and it says how many, once.
   if (message?.type === 'AURORA_EXPIRE_RETRIES' && fromPopup) {
     expireRetries().then(() => retryState().peekDroppedCount())
-      .then((dropped) => sendResponse({ ok: true, dropped }), (error) => sendResponse(errorResponse(error)))
+      .then(({ count, through }) => sendResponse({ ok: true, dropped: count, through }), (error) => sendResponse(errorResponse(error)))
     return true
   }
   // The popup has shown that many; the next opening says only newer ones.
   if (message?.type === 'AURORA_RETRIES_NOTICE_SHOWN' && fromPopup) {
-    retryState().acknowledgeDroppedCount(message.count)
+    retryState().acknowledgeDroppedCount(message.through)
       .then(() => sendResponse({ ok: true }), (error) => sendResponse(errorResponse(error)))
     return true
   }

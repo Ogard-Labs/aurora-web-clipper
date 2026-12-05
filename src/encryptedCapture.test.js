@@ -13,7 +13,8 @@ import { ml_kem768 } from './vendor/noble/post-quantum/ml-kem.js'
 
 const apiUrl = 'https://api.aurora.ink'
 const workspaceId = vector.context.workspaceId
-const credentials = { clientId: vector.context.clientId, accessToken: 'aur_clip_a_test', refreshToken: 'aur_clip_r_test' }
+// A pairing made by this build: it has a pairing ID (clipperState.js).
+const credentials = { clientId: vector.context.clientId, accessToken: 'aur_clip_a_test', refreshToken: 'aur_clip_r_test', pairingId: 'pairing-test-0001' }
 const page = { title: 'Example', url: 'https://example.com/a', description: 'About it', selection: '', selectionNodes: [] }
 const kemSecretKey = Buffer.from(ml_kem768.keygen(Buffer.from(vector.kemSeed, 'base64')).secretKey).toString('base64')
 
@@ -64,6 +65,7 @@ function stubClipperApi({ submits, currentKey, authorizations = null, refresh = 
       if (answer === 'rotated') return jsonResponse(409, { code: 'CAPTURE_KEY_ROTATED', captureKey: currentKey })
       if (answer === 'replay') return jsonResponse(200, { accepted: true, captureId: captures.at(-1).captureId, replay: true })
       if (answer === 'unusable-text') return jsonResponse(400, { error: UNUSABLE_CAPTURE_KEY_MESSAGE })
+      if (answer === 'unauthorized') return jsonResponse(401, { error: 'Invalid clipper access token.' })
       return jsonResponse(201, { captureId: captures.at(-1).captureId })
     }
     if (url === `${apiUrl}/api/clipper/authorizations`) {
@@ -72,6 +74,7 @@ function stubClipperApi({ submits, currentKey, authorizations = null, refresh = 
       return jsonResponse(200, { authorizations: authorizations ?? [authorizationWith(currentKey)] })
     }
     if (url === `${apiUrl}/api/clipper/token/refresh` && typeof refresh === 'number') return jsonResponse(refresh, { error: 'Clipper authorization is invalid.' })
+    if (url === `${apiUrl}/api/clipper/token/refresh` && refresh) return jsonResponse(200, refresh)
     throw new Error(`Unexpected fetch call to ${url}`)
   }
   return { fetchImpl, captures, headers }
@@ -180,8 +183,8 @@ test('a stored version 2 envelope without its ML-KEM ciphertext is not kept', as
   const state = createClipperState({ storage })
   const context = { apiUrl, workspaceId, clientId: credentials.clientId, captureId: vector.context.captureId, generation: 3 }
   const { kemCiphertext: _kemCiphertext, ...withoutKem } = vector.envelope
-  await assert.rejects(state.savePreparedCapture({ context, envelope: withoutKem }), /CLIPPER_CAPTURE_INVALID/)
-  await state.savePreparedCapture({ context, envelope: vector.envelope })
+  await assert.rejects(state.savePreparedCapture({ context, envelope: withoutKem, pairing: credentials }), /CLIPPER_CAPTURE_INVALID/)
+  await state.savePreparedCapture({ context, envelope: vector.envelope, pairing: credentials })
   assert.deepEqual((await state.getPreparedCaptures()).map((item) => item.envelope), [vector.envelope])
 })
 
@@ -361,7 +364,8 @@ async function olderBuildRetry(storage, generation, captureId = vector.context.c
   const context = { apiUrl, workspaceId, clientId: credentials.clientId, captureId, generation }
   const payload = { ...vector.payload, captureId }
   const envelope = await sealCapturePayload(payload, vector.recipient.publicKey, { ...vector.context, captureId, generation, version: 1 })
-  return createClipperState({ storage }).savePreparedCapture({ context, envelope, receipt: null, plaintext: payload })
+  const { clipperCredentials } = await storage.get({ clipperCredentials: null })
+  return createClipperState({ storage }).savePreparedCapture({ context, envelope, receipt: null, plaintext: payload, pairing: clipperCredentials })
 }
 
 test('a waiting version 1 retry is sealed again to both keys when its capture key has an ML-KEM half', async () => {
@@ -460,7 +464,7 @@ test('a retry that cannot be sealed again after a rotation (no stored clip, or o
       // A very old build kept only the envelope, not the clip.
       const payload = { ...vector.payload, captureId: 'capture00000021' }
       const envelope = await sealCapturePayload(payload, vector.recipient.publicKey, { ...vector.context, captureId: 'capture00000021', generation: 3, version: 1 })
-      await createClipperState({ storage }).savePreparedCapture({ context: { apiUrl, workspaceId, clientId: credentials.clientId, captureId: 'capture00000021', generation: 3 }, envelope, receipt: null })
+      await createClipperState({ storage }).savePreparedCapture({ context: { apiUrl, workspaceId, clientId: credentials.clientId, captureId: 'capture00000021', generation: 3 }, envelope, receipt: null, pairing: (await storage.get({ clipperCredentials: null })).clipperCredentials })
     },
     async (storage) => {
       await olderBuildRetry(storage, 3, 'capture00000021')
@@ -514,7 +518,7 @@ test('a retry past the time limit is dropped, not sent, and the one behind it in
   assert.equal(result.captureId, fresh.context.captureId)
   assert.deepEqual(api.captures.map((body) => body.captureId), [fresh.context.captureId])
   assert.deepEqual(await createClipperState({ storage }).getPreparedCaptures(), [])
-  assert.equal(await createClipperState({ storage }).peekDroppedCount(), 1)
+  assert.equal((await createClipperState({ storage }).peekDroppedCount()).count, 1)
 })
 
 test('with only retries past the time limit, nothing is sent and nothing is left (AUR-218)', async () => {
@@ -657,7 +661,7 @@ test('a retry that passes the time limit while it is being retried is dropped an
   assert.deepEqual(api.captures, [])
   assert.equal('clipperRetryCaptures' in storage.data, false)
   assert.equal('clipperRetryPayloadKey' in storage.data, false)
-  assert.equal(storage.data.clipperRetriesDropped, 1)
+  assert.deepEqual(storage.data.clipperRetriesDropped, { total: 1, shown: 0 })
 })
 
 test('a retry gone by the time it is sealed again after a rotation is not saved or sent again (AUR-218)', async () => {
@@ -724,7 +728,7 @@ test('a retry that passes the time limit while it is sealed again after a rotati
   const api = stubClipperApi({ submits: ['rotated', 'stored'], currentKey: x25519Only(4) })
   await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, now }), /waited more than 7 days, so it was removed from this browser and not sent/)
   assert.equal(api.captures.length, 1)
-  assert.equal(storage.data.clipperRetriesDropped, 1)
+  assert.deepEqual(storage.data.clipperRetriesDropped, { total: 1, shown: 0 })
 })
 
 test('a retry that passes the time limit while its upgrade to both keys is saved says it expired, and is not sent (AUR-218)', async () => {
@@ -743,7 +747,7 @@ test('a retry saved under another client is not sent or sealed again with this p
   const storage = memoryStorage({ clipperCredentials: { ...credentials, clientId: 'otherclient0001' }, clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(3)) } })
   const state = createClipperState({ storage })
   const envelope = await sealCapturePayload({ ...vector.payload, captureId: 'capture00000071' }, vector.recipient.publicKey, { ...vector.context, clientId: 'otherclient0001', captureId: 'capture00000071', generation: 3, version: 1 })
-  await state.savePreparedCapture({ context: { apiUrl, workspaceId, clientId: 'otherclient0001', captureId: 'capture00000071', generation: 3 }, envelope, receipt: null, plaintext: { ...vector.payload, captureId: 'capture00000071' } })
+  await state.savePreparedCapture({ context: { apiUrl, workspaceId, clientId: 'otherclient0001', captureId: 'capture00000071', generation: 3 }, envelope, receipt: null, plaintext: { ...vector.payload, captureId: 'capture00000071' }, pairing: { ...credentials, clientId: 'otherclient0001' } })
   // Another Aurora account paired this browser since.
   await storage.set({ clipperCredentials: credentials })
   await olderBuildRetry(storage, 3, 'capture00000072')
@@ -789,4 +793,25 @@ test('a 403 for the pairing the same person replaced leaves the new pairing alon
   await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: before, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), /revoked/)
   assert.deepEqual(storage.data.clipperCredentials, after)
   assert.deepEqual(Object.keys(storage.data.clipperAuthorizations), [workspaceId])
+})
+
+test('a pairing made by this build keeps its pairing ID through a token refresh, and the clip is sent (AUR-218)', async () => {
+  const holding = { ...credentials, accessToken: 'aur_clip_a_keepid', refreshToken: 'aur_clip_r_keepid' }
+  const storage = memoryStorage({ clipperCredentials: holding, clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
+  const api = stubClipperApi({ submits: ['unauthorized', 'stored'], currentKey: x25519Only(1), refresh: { accessToken: 'aur_clip_a_keepid2', refreshToken: 'aur_clip_r_keepid2' } })
+  await encryptedCapture({ storage, apiUrl, credentials: holding, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl })
+  assert.equal(api.captures.length, 2, 'sent again after the refresh')
+  assert.deepEqual(storage.data.clipperCredentials, { ...holding, accessToken: 'aur_clip_a_keepid2', refreshToken: 'aur_clip_r_keepid2' })
+  assert.deepEqual(await createClipperState({ storage }).getPreparedCaptures(), [], 'nothing left waiting')
+})
+
+test('Retry with no pairing stored says encrypted capture is off and leaves the waiting clips in order (AUR-218)', async () => {
+  const storage = memoryStorage()
+  await olderBuildRetry(storage, 3, 'capture00000081')
+  await olderBuildRetry(storage, 3, 'capture00000082')
+  await storage.remove('clipperCredentials')
+  const api = stubClipperApi({ submits: ['stored'], currentKey: x25519Only(3) })
+  await assert.rejects(retryPreparedCapture({ storage, credentials: null, fetchImpl: api.fetchImpl }), ClipperDisconnectedError)
+  assert.deepEqual(api.captures, [])
+  assert.deepEqual((await createClipperState({ storage }).getPreparedCaptures()).map((item) => item.context.captureId), ['capture00000081', 'capture00000082'])
 })

@@ -12,7 +12,7 @@ const envelope = { version: 1, ephemeralPublicKey: 'ephemeral-public-key', ciphe
 const contextFor = (captureId) => ({ apiUrl: 'https://api.aurora.ink', workspaceId, clientId: 'clipper_client_1', captureId, generation: 1 })
 const payloadFor = (captureId) => ({ version: 1, captureId, title: `Clip ${captureId}` })
 
-const pairing = { clientId: 'clipper_client_1', accessToken: 'aur_clip_a_test', refreshToken: 'aur_clip_r_test' }
+const pairing = { clientId: 'clipper_client_1', accessToken: 'aur_clip_a_test', refreshToken: 'aur_clip_r_test', pairingId: 'pairing-test-0001' }
 
 // A paired browser: the clipper only keeps a retry while its pairing is stored.
 function memoryStorage(initial = {}) {
@@ -41,13 +41,13 @@ function clock(at = start) {
 
 // What the popup does: read the count, show it, acknowledge it.
 async function takeCount(state) {
-  const count = await state.peekDroppedCount()
-  await state.acknowledgeDroppedCount(count)
+  const { count, through } = await state.peekDroppedCount()
+  await state.acknowledgeDroppedCount(through)
   return count
 }
 
 async function saveRetry(state, captureId) {
-  return state.savePreparedCapture({ context: contextFor(captureId), envelope, receipt: null, plaintext: payloadFor(captureId) })
+  return state.savePreparedCapture({ context: contextFor(captureId), envelope, receipt: null, plaintext: payloadFor(captureId), pairing })
 }
 
 const waitingIds = async (state) => (await state.getPreparedCaptures()).map((item) => item.context.captureId)
@@ -143,7 +143,7 @@ test('a retry sealed again keeps the time it was first saved, so it never waits 
   const state = createClipperState({ storage, now })
   await saveRetry(state, 'capture_resealed')
   time.at = start + 6 * DAY
-  await state.savePreparedCapture({ context: { ...contextFor('capture_resealed'), generation: 2 }, envelope, receipt: null, plaintext: payloadFor('capture_resealed') })
+  await state.savePreparedCapture({ context: { ...contextFor('capture_resealed'), generation: 2 }, envelope, receipt: null, plaintext: payloadFor('capture_resealed'), pairing })
   assert.equal((await state.getPreparedCaptures())[0].savedAt, start)
   time.at = start + RETRY_MAX_AGE_MS
   assert.equal(await state.dropExpiredCaptures(), 1)
@@ -156,7 +156,7 @@ test('a retry the expiry dropped while it was being sealed again is not saved ag
   const prepared = await saveRetry(state, 'capture_mid_send')
   time.at = start + RETRY_MAX_AGE_MS
   assert.equal(await state.dropExpiredCaptures(), 1)
-  const resealing = state.savePreparedCapture({ context: prepared.context, envelope, receipt: null, plaintext: payloadFor('capture_mid_send'), resealing: true })
+  const resealing = state.savePreparedCapture({ context: prepared.context, envelope, receipt: null, plaintext: payloadFor('capture_mid_send'), resealing: true, pairing })
   await assert.rejects(resealing, (error) => error instanceof ClipperRetryGoneError && error.message === 'This clip is no longer waiting to be sent.')
   assert.equal('clipperRetryCaptures' in storage.data, false)
   assert.equal('clipperRetryPayloadKey' in storage.data, false)
@@ -169,7 +169,7 @@ test('a retry that passes the time limit while it is being sealed again is dropp
   const state = createClipperState({ storage, now })
   const prepared = await saveRetry(state, 'capture_crossing')
   time.at = start + RETRY_MAX_AGE_MS
-  const resealing = state.savePreparedCapture({ context: prepared.context, envelope, receipt: null, plaintext: payloadFor('capture_crossing'), resealing: true })
+  const resealing = state.savePreparedCapture({ context: prepared.context, envelope, receipt: null, plaintext: payloadFor('capture_crossing'), resealing: true, pairing })
   await assert.rejects(resealing, (error) => error instanceof ClipperRetryGoneError && error.message === "This clip waited more than 7 days, so it was removed from this browser and not sent.")
   assert.equal('clipperRetryCaptures' in storage.data, false)
   assert.equal(await takeCount(state), 1)
@@ -181,7 +181,7 @@ test('a retry still waiting keeps its first time when it is sealed again', async
   const state = createClipperState({ storage, now })
   const prepared = await saveRetry(state, 'capture_resealed')
   time.at = start + DAY
-  await state.savePreparedCapture({ context: prepared.context, envelope, receipt: null, plaintext: payloadFor('capture_resealed'), resealing: true })
+  await state.savePreparedCapture({ context: prepared.context, envelope, receipt: null, plaintext: payloadFor('capture_resealed'), resealing: true, pairing })
   assert.equal((await state.getPreparedCaptures())[0].savedAt, start)
 })
 
@@ -252,7 +252,7 @@ test('Disconnect clears the pairing, every waiting retry and the retry key, and 
     session,
     clipperSettings: { apiUrl: 'https://api.aurora.ink', deviceId: 'clipper_device', deviceLabel: 'Aurora Web Clipper' },
     clipperAuthorizations: { [workspaceId]: { workspaceId, captureKey: { generation: 1, publicKey: 'public-key' } } },
-    clipperRetriesDropped: 2,
+    clipperRetriesDropped: { total: 2, shown: 0 },
   })
   const state = createClipperState({ storage })
   await saveRetry(state, 'capture_a')
@@ -354,17 +354,47 @@ test('the dropped count stays until the popup acknowledges what it showed; a new
   await saveRetry(state, 'capture_a')
   time.at = start + RETRY_MAX_AGE_MS
   await state.dropExpiredCaptures()
-  assert.equal(await state.peekDroppedCount(), 1)
-  assert.equal(await state.peekDroppedCount(), 1, 'reading it does not clear it')
+  const first = await state.peekDroppedCount()
+  assert.deepEqual(first, { count: 1, through: 1 })
+  assert.deepEqual(await state.peekDroppedCount(), first, 'reading it does not clear it')
   // Another clip expires before the popup acknowledges the first.
   time.at = start
   await saveRetry(state, 'capture_b')
   time.at = start + 2 * RETRY_MAX_AGE_MS
   await state.dropExpiredCaptures()
-  await state.acknowledgeDroppedCount(1)
-  assert.equal(await state.peekDroppedCount(), 1)
-  await state.acknowledgeDroppedCount(1)
-  assert.equal('clipperRetriesDropped' in storage.data, false)
+  await state.acknowledgeDroppedCount(first.through)
+  const second = await state.peekDroppedCount()
+  assert.equal(second.count, 1)
+  await state.acknowledgeDroppedCount(second.through)
+  assert.equal((await state.peekDroppedCount()).count, 0)
+})
+
+test('two popups that showed the same count cannot hide one counted after (AUR-218)', async () => {
+  const storage = memoryStorage()
+  const { time, now } = clock()
+  const state = createClipperState({ storage, now })
+  await saveRetry(state, 'capture_a')
+  await saveRetry(state, 'capture_b')
+  time.at = start + RETRY_MAX_AGE_MS
+  await state.dropExpiredCaptures()
+  // Two popups, in two windows, read the same count.
+  const seenByOne = await state.peekDroppedCount()
+  const seenByOther = await state.peekDroppedCount()
+  assert.equal(seenByOne.count, 2)
+  await state.acknowledgeDroppedCount(seenByOne.through)
+  // Another clip expires before the second popup acknowledges.
+  time.at = start
+  await saveRetry(state, 'capture_c')
+  time.at = start + 2 * RETRY_MAX_AGE_MS
+  await state.dropExpiredCaptures()
+  await state.acknowledgeDroppedCount(seenByOther.through)
+  assert.equal((await state.peekDroppedCount()).count, 1, 'the clip counted after is still said')
+})
+
+test('a clip is saved only with the pairing it was made with', async () => {
+  const state = createClipperState({ storage: memoryStorage() })
+  await assert.rejects(state.savePreparedCapture({ context: contextFor('capture_a'), envelope, receipt: null, plaintext: payloadFor('capture_a') }), /CLIPPER_PAIRING_REQUIRED/)
+  assert.deepEqual(await state.getPreparedCaptures(), [])
 })
 
 test('a completed pairing gets a pairing ID of its own, which a refresh keeps', async () => {

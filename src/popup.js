@@ -193,7 +193,8 @@ async function pollPairing() {
 async function reloadCaptureState() {
   const local = await chrome.storage.local.get({ session: null, clipperCredentials: null, clipperAuthorizations: {} })
   currentSession = validSession(local.session); currentCredentials = validCredentials(local.clipperCredentials); authorizations = validAuthorizations(local.clipperAuthorizations)
-  await loadRetries(); populateWorkspacePicker()
+  const expired = await loadRetries(); populateWorkspacePicker()
+  return expired
 }
 
 // The worker drops retries past their time limit first and says how many it
@@ -204,7 +205,9 @@ async function loadRetries() {
   pendingRetries = await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures()
   const dropped = response?.ok ? response.dropped : 0
   const message = expiredRetriesMessage(dropped)
-  if (message) { form.retryNotice.textContent = message; setVisible(form.retryNotice, true); void chrome.runtime.sendMessage({ type: 'AURORA_RETRIES_NOTICE_SHOWN', count: dropped }).catch(() => {}) }
+  if (!message) return 0
+  form.retryNotice.textContent = message; setVisible(form.retryNotice, true); void chrome.runtime.sendMessage({ type: 'AURORA_RETRIES_NOTICE_SHOWN', through: response.through }).catch(() => {})
+  return dropped
 }
 
 function hideRetryNotice() { form.retryNotice.textContent = ''; setVisible(form.retryNotice, false) }
@@ -243,7 +246,7 @@ async function disconnect(expectedCaptureIds) {
 function showSaved(message, objectId, apiUrl = form.apiUrl.value) { setStatus(message, 'success'); if (objectId) setStatusAction('Open in Aurora', () => chrome.tabs.create({ url: objectUrl(apiUrl, objectId) })) }
 
 async function retryCapture() {
-  try { setBusy(true); setBusyStatus('Retrying encrypted capture...'); const response = await chrome.runtime.sendMessage({ type: 'AURORA_RETRY_CAPTURE' }); await reloadCaptureState(); if (response?.code === 'CLIPPER_RETRY_GONE') { setStatus(form.retryNotice.textContent ? '' : response.error); return } if (!response?.ok) throw new Error(response?.error || 'Retry failed.'); if (!response.captureId) { setStatus('No clip is waiting to be sent.'); return } setStatus(encryptedCaptureSuccessMessage(), 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
+  try { setBusy(true); setBusyStatus('Retrying encrypted capture...'); const response = await chrome.runtime.sendMessage({ type: 'AURORA_RETRY_CAPTURE' }); const expired = await reloadCaptureState(); if (response?.code === 'CLIPPER_RETRY_GONE') { setStatus(expired > 0 ? '' : response.error); return } if (!response?.ok) throw new Error(response?.error || 'Retry failed.'); if (!response.captureId) { setStatus('No clip is waiting to be sent.'); return } setStatus(encryptedCaptureSuccessMessage(), 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
 }
 
 async function clip(mode) {

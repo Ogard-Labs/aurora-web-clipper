@@ -464,9 +464,10 @@ export async function retryPreparedCapture({ storage, credentials, fetchImpl = f
   // A clip saved under another client (another Aurora account paired this
   // browser since) can't be sent or sealed again with this pairing's tokens.
   // It moves behind the others and waits until it is cleared or expires.
-  if (prepared.context.clientId !== credentials?.clientId) {
+  if (!credentials?.clientId) throw new ClipperDisconnectedError()
+  if (prepared.context.clientId !== credentials.clientId) {
     await state.deferPreparedCapture(captureId)
-    throw new CaptureBlockedError("This clip was saved under an earlier pairing of this browser, so it can't be sent with this one.", 'RETRY_OTHER_PAIRING')
+    throw new CaptureBlockedError("This clip was saved under an earlier pairing of this browser, so it can't be sent with this one. It is removed 7 days after it was saved, or when you disconnect.", 'RETRY_OTHER_PAIRING')
   }
   const { api } = scopedApi({ storage, apiUrl: prepared.context.apiUrl, credentials, workspaceId, fetchImpl })
   // Each send first checks, in the queue, that the pairing is still stored and

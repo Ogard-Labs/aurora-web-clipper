@@ -1,4 +1,3 @@
-import { sealCapturePayload } from './captureEnvelope.js'
 
 const CREDENTIALS_KEY = 'clipperCredentials'
 const AUTHORIZATIONS_KEY = 'clipperAuthorizations'
@@ -203,8 +202,9 @@ export function createClipperState({ storage, now = () => Date.now() }) {
     // waiting retry sealed again before it is sent. It is saved only while it
     // still waits: once sent, dropped by the expiry, or past the time limit,
     // it is not saved or sent again (ClipperRetryGoneError).
-    savePreparedCapture({ context, envelope, receipt = null, plaintext, resealing = false, pairing = { clientId: context?.clientId } }) {
+    savePreparedCapture({ context, envelope, receipt = null, plaintext, resealing = false, pairing }) {
       if (!validContext(context) || !validEnvelope(envelope)) return Promise.reject(new Error('CLIPPER_CAPTURE_INVALID'))
+      if (!pairing) return Promise.reject(new Error('CLIPPER_PAIRING_REQUIRED'))
       return serially(async () => {
         // A clip that reaches its save after Disconnect, or after another
         // pairing replaced its own, keeps nothing.
@@ -299,20 +299,21 @@ export function createClipperState({ storage, now = () => Date.now() }) {
         return dropped
       })
     },
-    // How many retries expired that the popup hasn't said yet. The popup
-    // acknowledges the count once it has shown it, so a popup that closed
-    // before it could show it leaves the count for the next one.
+    // How many retries expired that the popup hasn't said yet (`count`), and
+    // the running total that includes them (`through`). The popup
+    // acknowledges `through` once it has shown the count, so a popup that
+    // closed before it could show it leaves the count for the next one, and
+    // two popups that showed the same count can't hide one counted after.
     async peekDroppedCount() {
-      const counted = await storage.get({ [RETRY_DROPPED_KEY]: 0 })
-      return Number.isSafeInteger(counted[RETRY_DROPPED_KEY]) && counted[RETRY_DROPPED_KEY] > 0 ? counted[RETRY_DROPPED_KEY] : 0
+      const { total, shown } = await droppedRecord(storage)
+      return { count: total - shown, through: total }
     },
-    acknowledgeDroppedCount(shown) {
+    acknowledgeDroppedCount(through) {
       return serially(async () => {
-        if (!Number.isSafeInteger(shown) || shown < 1) return
-        const counted = await storage.get({ [RETRY_DROPPED_KEY]: 0 })
-        const left = (Number.isSafeInteger(counted[RETRY_DROPPED_KEY]) ? counted[RETRY_DROPPED_KEY] : 0) - shown
-        if (left > 0) await storage.set({ [RETRY_DROPPED_KEY]: left })
-        else await storage.remove(RETRY_DROPPED_KEY)
+        if (!Number.isSafeInteger(through) || through < 1) return
+        const { total, shown } = await droppedRecord(storage)
+        const next = Math.max(shown, Math.min(through, total))
+        if (next !== shown) await storage.set({ [RETRY_DROPPED_KEY]: { total, shown: next } })
       })
     },
     // Disconnect: the scoped credentials, the workspace authorizations, every
@@ -346,13 +347,16 @@ async function stillWaiting(storage, captures, index, at) {
   throw new ClipperRetryGoneError(true)
 }
 
-async function countDropped(storage, dropped) {
-  const counted = await storage.get({ [RETRY_DROPPED_KEY]: 0 })
-  const before = Number.isSafeInteger(counted[RETRY_DROPPED_KEY]) ? counted[RETRY_DROPPED_KEY] : 0
-  await storage.set({ [RETRY_DROPPED_KEY]: before + dropped })
+// The retries dropped so far (`total`) and how many of them the popup has
+// said (`shown`). Both only grow until Disconnect removes them.
+async function droppedRecord(storage) {
+  const { [RETRY_DROPPED_KEY]: stored } = await storage.get({ [RETRY_DROPPED_KEY]: null })
+  const total = Number.isSafeInteger(stored?.total) && stored.total > 0 ? stored.total : 0
+  const shown = Number.isSafeInteger(stored?.shown) && stored.shown > 0 ? Math.min(stored.shown, total) : 0
+  return { total, shown }
 }
 
-export async function prepareEncryptedCapture({ state, payload, recipientPublicKey, context, receipt = null }) {
-  const envelope = await sealCapturePayload(payload, recipientPublicKey, context)
-  return state.savePreparedCapture({ context, envelope, receipt })
+async function countDropped(storage, dropped) {
+  const { total, shown } = await droppedRecord(storage)
+  await storage.set({ [RETRY_DROPPED_KEY]: { total: total + dropped, shown } })
 }
