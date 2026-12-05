@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { beforeEach } from 'node:test'
 import { UNUSABLE_CAPTURE_KEY_MESSAGE, UnusableCaptureKeyError, encryptedCapture, endRefusedPairing, retryPreparedCapture } from './capture.js'
-import { createClipperApi, endedClipperPairingCount, forgetClipperTokens, rememberedClipperTokenCount, resetClipperTokenMemory } from './clipperApi.js'
+import { asEndedPairing, createClipperApi, endedClipperPairingCount, forgetClipperTokens, rememberedClipperTokenCount, resetClipperTokenMemory } from './clipperApi.js'
 import { openCaptureEnvelope, sealCapturePayload } from './captureEnvelope.js'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
 import { ClipperDisconnectedError, ClipperRetryGoneError, RETRY_MAX_AGE_MS, createClipperState } from './clipperState.js'
@@ -1303,3 +1303,40 @@ test('Retry with no pairing stored says encrypted capture is off and leaves the 
   assert.deepEqual(api.captures, [])
   assert.deepEqual((await createClipperState({ storage }).getPreparedCaptures()).map((item) => item.context.captureId), ['capture00000081', 'capture00000082'])
 })
+
+test('a retry whose pairing AuroraCloud refused while it was out says it was refused, and sends nothing (AUR-219)', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(3)) } })
+  await olderBuildRetry(storage, 3)
+  const api = stubClipperApi({ submits: ['stored'], currentKey: x25519Only(3) })
+  // The retry has been read; another clip's refusal ends the pairing.
+  afterFirstRead(storage, 'clipperAuthorizations', async () => {
+    forgetClipperTokens(credentials.refreshToken, { refused: true })
+    await storage.remove(['clipperCredentials', 'clipperAuthorizations'])
+  })
+  let waiting = null
+  const error = await retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, onWaiting: (captureId) => { waiting = captureId } }).catch((caught) => caught)
+  assert.ok(error.status === 401 && error.credential === 'clipper', String(error))
+  assert.deepEqual(api.captures, [])
+  assert.equal(waiting, vector.context.captureId, 'the refused retry still waits')
+  assert.equal(storage.data.clipperRetryCaptures.length, 1)
+})
+
+for (const refused of [true, false]) {
+  test(`a clip holding a token its pairing has replaced since hears how the pairing ended (${refused ? 'refused' : 'turned off'}) (AUR-219)`, async () => {
+    // Another clip refreshed r1 to r2 (remembered), then the pairing holding r2 ended.
+    const server = tokenServer(apiUrl, 'aur_clip_r_chain1')
+    await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_chain1'), fetchImpl: server.fetchImpl }).listClipperAuthorizations()
+    assert.equal(server.calls.refreshes, 1)
+    forgetClipperTokens('aur_clip_r_chain1_1', { refused })
+    const holdingOld = holding('aur_clip_r_chain1')
+    // Its pre-send check finds the pairing gone ...
+    const stopped = asEndedPairing(new ClipperDisconnectedError(), holdingOld)
+    // ... and a refresh with the old token is not sent.
+    const refreshed = await createClipperApi({ apiUrl, credentials: holdingOld, fetchImpl: server.fetchImpl }).refreshClipperCredential().catch((caught) => caught)
+    for (const error of [stopped, refreshed]) {
+      if (refused) assert.ok(error.status === 401 && error.credential === 'clipper' && error.pairingUsed.refreshToken === 'aur_clip_r_chain1', String(error))
+      else assert.ok(error instanceof ClipperDisconnectedError, String(error))
+    }
+    assert.equal(server.calls.refreshes, 1, 'no refresh is sent with the replaced token')
+  })
+}

@@ -105,7 +105,7 @@ async function showLastCapture() {
   const { lastCapture } = await chrome.storage.session.get({ lastCapture: null }); await chrome.storage.session.remove('lastCapture')
   try { const tab = await activeTabId(); if (tab) await chrome.action.setBadgeText({ tabId: tab, text: '' }) } catch { /* no tab */ }
   const last = freshLastCapture(lastCapture); if (!last || busy) return
-  if (last.ok) showSaved(last.notice ? `${last.message} ${last.notice}` : last.message, last.objectId, last.apiUrl); else if (capturePairingRefused(last)) { await reloadCaptureState(); if (busy) return; render(); showPairingEnded() } else setStatus(last.message, 'error')
+  if (last.ok) showSaved(last.notice ? `${last.message} ${last.notice}` : last.message, last.objectId, last.apiUrl); else if (capturePairingRefused(last)) { await reloadCaptureState(); if (busy) return; render(); showPairingEnded(last.waitingCaptureId) } else setStatus(last.message, 'error')
 }
 async function activeTabId() { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return tab?.id ?? null }
 
@@ -271,13 +271,13 @@ async function disconnect(expectedCaptureIds) {
 // kept the pairing instead (this browser was paired again while the refused
 // request was out), encrypted capture is still on, and the popup says so
 // rather than AuroraCloud's refusal, which reads as if it were turned off.
-function showPairingEnded() {
-  // A clip saved under another pairing (another account, or another
-  // AuroraCloud) can't be sent with the new one (retryFitsPairing in
-  // clipperState.js), so Retry is suggested only if a clip this pairing can
-  // send waits.
-  if (currentCredentials) { setStatus(pairedAgainMessage({ waiting: pendingRetries.some((item) => retryFitsPairing(item.context, currentCredentials, pairedApiUrl)) }), 'error'); return }
-  const waiting = pendingRetries.length > 0
+// `waitingCaptureId` is the refused clip, if it waits to be sent: Retry is
+// suggested only for that clip, and only if the pairing now stored can send
+// it (retryFitsPairing in clipperState.js); otherwise the person clips again.
+function showPairingEnded(waitingCaptureId = null) {
+  const refused = waitingCaptureId ? pendingRetries.find((item) => item.context.captureId === waitingCaptureId) : null
+  if (currentCredentials) { setStatus(pairedAgainMessage({ waiting: Boolean(refused) && retryFitsPairing(refused.context, currentCredentials, pairedApiUrl) }), 'error'); return }
+  const waiting = Boolean(refused)
   const signedIn = Boolean(currentSession?.accessToken && currentSession?.refreshToken)
   setStatus(pairingEndedMessage({ signedIn, waiting }), 'error'); if (signedIn) setStatusAction('Pair again', () => { setStatus(''); return handlePair() })
 }
@@ -285,7 +285,7 @@ function showPairingEnded() {
 function showSaved(message, objectId, apiUrl = form.apiUrl.value) { setStatus(message, 'success'); if (objectId) setStatusAction('Open in Aurora', () => chrome.tabs.create({ url: objectUrl(apiUrl, objectId) })) }
 
 async function retryCapture() {
-  try { setBusy(true); setBusyStatus('Retrying encrypted capture...'); const response = await chrome.runtime.sendMessage({ type: 'AURORA_RETRY_CAPTURE' }); const expired = await reloadCaptureState(); if (capturePairingRefused(response)) { showPairingEnded(); return } if (response?.code === 'CLIPPER_RETRY_EXPIRED' || response?.code === 'CLIPPER_RETRY_GONE') { setStatus(response.code === 'CLIPPER_RETRY_EXPIRED' && expired > 0 ? '' : response.error); return } if (!response?.ok) throw new Error(response?.error || 'Retry failed.'); if (!response.captureId) { setStatus('No clip is waiting to be sent.'); return } setStatus(encryptedCaptureSuccessMessage(), 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
+  try { setBusy(true); setBusyStatus('Retrying encrypted capture...'); const response = await chrome.runtime.sendMessage({ type: 'AURORA_RETRY_CAPTURE' }); const expired = await reloadCaptureState(); if (capturePairingRefused(response)) { showPairingEnded(response.waitingCaptureId); return } if (response?.code === 'CLIPPER_RETRY_EXPIRED' || response?.code === 'CLIPPER_RETRY_GONE') { setStatus(response.code === 'CLIPPER_RETRY_EXPIRED' && expired > 0 ? '' : response.error); return } if (!response?.ok) throw new Error(response?.error || 'Retry failed.'); if (!response.captureId) { setStatus('No clip is waiting to be sent.'); return } setStatus(encryptedCaptureSuccessMessage(), 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
 }
 
 async function clip(mode) {
@@ -297,7 +297,7 @@ async function clip(mode) {
     // A 401 for the clipper's own capture token ends only its pairing; a 401
     // for the account session signs the person out. The worker says which
     // credential the refused request was made with.
-    if (capturePairingRefused(response)) { showPairingEnded(); return }
+    if (capturePairingRefused(response)) { showPairingEnded(response.waitingCaptureId); return }
     if (!response?.ok) { if (accountSessionRefused(response) && currentSession) await clearSession(); throw new Error(response?.error || 'Capture failed.') }
     form.note.value = ''; form.tags.value = ''; if (response.path === 'quick') duplicateId = response.objectId
     const message = response.path === 'encrypted' ? encryptedCaptureSuccessMessage() : 'Saved to Aurora Inbox.'

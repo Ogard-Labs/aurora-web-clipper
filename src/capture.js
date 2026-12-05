@@ -389,7 +389,10 @@ async function sealToCaptureKey(payload, captureKey, context) {
   }
 }
 
-export async function encryptedCapture({ storage, apiUrl, credentials, authorization, workspaceId, mode, page, note = '', tags = [], fetchImpl = fetch }) {
+// `onWaiting` hears the capture ID once this clip waits to be sent, and null
+// if it stops waiting without being sent; the popup suggests Retry pending
+// capture only for a refused clip that waits.
+export async function encryptedCapture({ storage, apiUrl, credentials, authorization, workspaceId, mode, page, note = '', tags = [], fetchImpl = fetch, onWaiting = () => {} }) {
   if (IMAGE_MODES.has(mode)) throw new CaptureBlockedError("Screenshots aren't available for encrypted workspaces yet.", 'IMAGE_ENCRYPTED')
   // The capture token goes only to the AuroraCloud this browser was paired
   // with, never to another API URL set in Connection settings since; that
@@ -405,6 +408,7 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
   const submit = async (current) => {
     const envelope = await sealToCaptureKey(payload, current.captureKey, context)
     await state.savePreparedCapture({ context: { ...context, apiUrl }, envelope, receipt: null, plaintext: payload, pairing: credentials })
+    onWaiting(captureId)
     await api.submitEncryptedCapture({ workspaceId, captureId, generation: context.generation, envelopeVersion: envelope.version, envelope })
   }
   const send = async () => {
@@ -435,7 +439,10 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
       } catch (resealError) {
         // The popup says the clip was not sent, so the first attempt's waiting
         // copy, sealed for the old key, is not kept either.
-        if (resealError instanceof UnusableCaptureKeyError) await state.clearPreparedCapture(captureId)
+        if (resealError instanceof UnusableCaptureKeyError) {
+          await state.clearPreparedCapture(captureId)
+          onWaiting(null)
+        }
         throw resealError
       }
     }
@@ -483,13 +490,16 @@ async function withBothKeys({ storage, state, prepared, credentials }) {
   }
 }
 
-export async function retryPreparedCapture({ storage, credentials, fetchImpl = fetch, now }) {
+// `onWaiting` hears the capture ID of the retry it tries, which waits until it
+// is sent (see encryptedCapture).
+export async function retryPreparedCapture({ storage, credentials, fetchImpl = fetch, now, onWaiting = () => {} }) {
   const state = createClipperState({ storage, now })
   // A retry past the time limit is dropped, not sent (clipperState.js).
   await state.dropExpiredCaptures()
   const [prepared] = await state.getPreparedCaptures()
   if (!prepared) return null
   const { workspaceId, captureId } = prepared.context
+  onWaiting(captureId)
   // With no pairing stored, encrypted capture is off: nothing is sent or moved.
   if (!credentials?.clientId) throw new ClipperDisconnectedError()
   // A clip saved under another pairing (another client, or another

@@ -34,12 +34,11 @@ the active tab permission is granted.
   browser was paired with, even if the API URL in Connection settings changes.
   A clip waiting to be sent is also kept as a copy encrypted with a key stored
   beside it in this browser, so anyone who can read this browser profile's
-  extension storage could open it. The extension does not persist capture
-  plaintext. A waiting clip and its copy are removed once it is sent or
-  cleared, or within an hour after it has waited 7 days (or when the browser
-  next starts, if it was closed then); the key is removed when no clip is left
-  waiting. The popup says how many clips were removed because they waited too
-  long, once.
+  extension storage could open it. A waiting clip and its copy are removed
+  once it is sent or cleared, or within an hour after it has waited 7 days (or
+  when the browser next starts, if it was closed then); the key is removed when
+  no clip is left waiting. The popup says how many clips were removed because
+  they waited too long, once.
 - The email and password entered during sign-in are sent to the configured API
   for authentication; they are not saved in extension storage.
 

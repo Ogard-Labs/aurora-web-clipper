@@ -172,7 +172,7 @@ async function rememberClip(workspaceId, url, objectId) {
 async function save(context, request, page, image = null) {
   const { mode } = request
   if (context.authorization) {
-    const result = await encryptedCapture({ storage: chrome.storage.local, apiUrl: context.apiUrl, credentials: context.credentials, authorization: context.authorization, workspaceId: context.workspaceId, mode, page, note: request.note, tags: request.tags })
+    const result = await encryptedCapture({ storage: chrome.storage.local, apiUrl: context.apiUrl, credentials: context.credentials, authorization: context.authorization, workspaceId: context.workspaceId, mode, page, note: request.note, tags: request.tags, onWaiting: request.onWaiting })
     return { objectId: result.objectId, path: 'encrypted', notice: result.notice }
   }
   const result = await quickCapture({ apiUrl: context.apiUrl, session: context.session, workspaceId: context.workspaceId, mode, page, note: request.note, tags: request.tags, image, onSession: saveSession })
@@ -240,7 +240,7 @@ async function finishCrop(message, sender) {
 async function report(result, tabId) {
   const { apiUrl } = await chrome.storage.sync.get({ apiUrl: DEFAULT_API_URL })
   const message = result.ok ? (result.path === 'encrypted' ? 'Encrypted clip queued. It will appear after Aurora unlocks this workspace.' : 'Saved to Aurora Inbox.') : result.error
-  await chrome.storage.session.set({ lastCapture: { ok: result.ok, message, notice: result.notice ?? null, objectId: result.objectId ?? null, apiUrl: normalizeApiUrl(apiUrl), status: result.status ?? null, credential: result.credential ?? null, at: Date.now() } })
+  await chrome.storage.session.set({ lastCapture: { ok: result.ok, message, notice: result.notice ?? null, objectId: result.objectId ?? null, apiUrl: normalizeApiUrl(apiUrl), status: result.status ?? null, credential: result.credential ?? null, waitingCaptureId: result.waitingCaptureId ?? null, at: Date.now() } })
   if (typeof tabId !== 'number') return
   const badge = badgeFor(result)
   await chrome.action.setBadgeBackgroundColor({ tabId, color: badge.color })
@@ -248,13 +248,16 @@ async function report(result, tabId) {
   if (result.ok) setTimeout(() => { void chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {}) }, SUCCESS_BADGE_MS)
 }
 
+// A failed clip says whether it waits to be sent (`waitingCaptureId`), so
+// the popup suggests Retry pending capture only for a clip that does.
 async function runAndReport(request) {
   let response
+  let waitingCaptureId = null
   try {
-    response = { ok: true, ...(await clip(request)) }
+    response = { ok: true, ...(await clip({ ...request, onWaiting: (captureId) => { waitingCaptureId = captureId } })) }
   } catch (error) {
     await endPairingIfRefused(error)
-    response = errorResponse(error)
+    response = { ...errorResponse(error), waitingCaptureId }
   }
   if (!response.pending) await report(response, response.tabId ?? request.tabId).catch(() => {})
   return response
@@ -327,11 +330,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true
   }
   if (message?.type === 'AURORA_RETRY_CAPTURE') {
+    let waitingCaptureId = null
     chrome.storage.local.get({ clipperCredentials: null })
-      .then(({ clipperCredentials }) => retryPreparedCapture({ storage: chrome.storage.local, credentials: clipperCredentials }))
+      .then(({ clipperCredentials }) => retryPreparedCapture({ storage: chrome.storage.local, credentials: clipperCredentials, onWaiting: (captureId) => { waitingCaptureId = captureId } }))
       .then((result) => sendResponse({ ok: true, captureId: result?.captureId ?? null }), async (error) => {
         await endPairingIfRefused(error)
-        sendResponse(errorResponse(error))
+        sendResponse({ ...errorResponse(error), waitingCaptureId })
       })
     return true
   }
