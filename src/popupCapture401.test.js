@@ -461,3 +461,33 @@ test('a clip started while the popup reloads the pairing keeps its own status', 
   await settle()
   assert.equal(popup.statusText(), 'Saving to Aurora...')
 })
+
+for (const pairedAgain of [false, true]) {
+  test(`a clip that read a pairing another clip's refusal just ended says so in the popup (${pairedAgain ? 'paired again meanwhile' : 'not paired again'})`, async () => {
+    const reading = { clientId: vector.context.clientId, accessToken: 'aur_clip_a_justrefused', refreshToken: 'aur_clip_r_justrefused' }
+    const fresh = { clientId: vector.context.clientId, accessToken: 'aur_clip_a_afterrefusal', refreshToken: 'aur_clip_r_afterrefusal' }
+    const fetch = async (url, init = {}) => (new URL(url).pathname === capturesPath ? jsonResponse(401, { error: 'Invalid clipper access token.' }) : aurora()(url, init))
+    const worker = await loadExtension({ local: { session, ...paired, clipperCredentials: reading }, sync: { apiUrl, workspaceId: encryptedId }, fetch })
+    // While this clip reads the page, another clip's refusal ends the pairing (capture.js's cleanup).
+    const readPage = worker.chrome.scripting.executeScript
+    worker.chrome.scripting.executeScript = async (...args) => {
+      forgetClipperTokens(reading.refreshToken, { refused: true })
+      await worker.chrome.storage.local.remove('clipperCredentials')
+      if (pairedAgain) await worker.chrome.storage.local.set({ clipperCredentials: fresh })
+      await settle()
+      return readPage(...args)
+    }
+    for (const listener of worker.chrome.commands.onCommand.listeners) listener('clip-page', { id: 7, windowId: 1 })
+    await until(() => 'lastCapture' in worker.chrome.storage.session.data)
+    assert.equal(worker.requests.filter((request) => new URL(request.url).pathname === '/api/clipper/token/refresh').length, 0, 'the refused pairing is not refreshed')
+
+    const popup = await loadExtension({ local: worker.chrome.storage.local.data, sync: { apiUrl, workspaceId: encryptedId }, session: worker.chrome.storage.session.data, fetch: aurora() })
+    if (pairedAgain) {
+      assert.deepEqual(popup.chrome.storage.local.data.clipperCredentials, fresh, 'the new pairing stays')
+      assert.equal(popup.statusText(), pairedAgainMessage({ waiting: true }))
+    } else {
+      assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: true, waiting: true }))
+      assert.equal(popup.element('statusAction').textContent, 'Pair again')
+    }
+  })
+}

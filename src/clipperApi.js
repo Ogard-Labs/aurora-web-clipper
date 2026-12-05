@@ -64,9 +64,13 @@ function endedPairing(refreshToken) {
 // A request of a pairing that ended stops as the pairing ended: refused by
 // AuroraCloud (a capture-token 401, so the popup offers to pair again), or
 // turned off in this browser.
+// The 401 says its pairing already ended, so its cleanup runs only while that
+// pairing is still stored (refusedPairingStillStored in capture.js).
 function endedPairingError(ended, refreshToken) {
   if (!ended.refused) return new ClipperPairingEndedError()
-  return madeWith('clipper', new ClipperApiError('Clipper authorization is no longer accepted.', 401, {}, 'clipper'), { refreshToken })
+  const error = madeWith('clipper', new ClipperApiError('Clipper authorization is no longer accepted.', 401, {}, 'clipper'), { refreshToken })
+  Object.defineProperty(error, 'pairingEndedEarlier', { value: true, enumerable: false })
+  return error
 }
 
 function rotatedFor(key) {

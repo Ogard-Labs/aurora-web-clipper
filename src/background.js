@@ -38,11 +38,12 @@ function errorResponse(error) {
 
 // AuroraCloud refused the clipper's own capture token (and a refresh failed,
 // or the refreshed token was refused too), so the pairing has ended: its
-// credentials and every workspace authorization made under them go (the
-// refused request's own cleanup in capture.js has already noted the pairing
-// was refused). The account session
-// stays. A pairing that replaced the refused one while the request was out
-// (paired again) stays too.
+// credentials and every workspace authorization made under them go. The
+// refused request's own cleanup in capture.js has usually noted the pairing
+// was refused already; a request that had no access token at all never
+// reached AuroraCloud and isn't a refusal. The account session stays. A
+// pairing that replaced the refused one while the request was out (paired
+// again) stays too.
 async function endPairingIfRefused(error) {
   if (!capturePairingRefused(error)) return
   try {

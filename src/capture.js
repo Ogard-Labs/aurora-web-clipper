@@ -351,10 +351,12 @@ async function refreshAuthorization({ api, storage, workspaceId }) {
 // If this browser was paired again while the request was out, the new
 // pairing's tokens differ and it stays (see refreshTokenUsed in clipperApi.js).
 // A request made without a refresh token is not taken for a stored pairing
-// that has one. With nothing stored, the cleanup goes ahead.
+// that has one. With nothing stored, the cleanup goes ahead, unless the
+// pairing had already ended before the request (pairingEndedEarlier in
+// clipperApi.js): a pairing completed meanwhile is then never removed.
 export async function refusedPairingStillStored(storage, error) {
   const { clipperCredentials } = await storage.get({ clipperCredentials: null })
-  if (!clipperCredentials) return true
+  if (!clipperCredentials) return !error?.pairingEndedEarlier
   return (clipperCredentials.refreshToken ?? null) === (error?.refreshTokenUsed ?? null)
 }
 
@@ -367,12 +369,14 @@ function scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl }) {
     onCredentials: (next) => state.saveCredentials(next),
     onAuthorizationStale: async (error) => {
       if (!(await refusedPairingStillStored(storage, error))) return
+      // Noted first, so a refresh of this pairing answered meanwhile is
+      // neither saved nor used. If storage fails below, the pairing stays
+      // stored, the next request is refused as this one was, and this
+      // cleanup runs again.
+      forgetClipperTokens(error?.refreshTokenUsed ?? null, { refused: true })
       const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
       delete clipperAuthorizations[workspaceId]
       await storage.remove('clipperCredentials')
-      // Only once it is gone: if storage failed, the next request is refused
-      // the same way and the cleanup runs again.
-      forgetClipperTokens(error?.refreshTokenUsed ?? null, { refused: true })
       await storage.set({ clipperAuthorizations })
     },
   })

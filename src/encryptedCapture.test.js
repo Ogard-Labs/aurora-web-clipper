@@ -715,6 +715,9 @@ test('a refused request is taken for the stored pairing only when it used that p
   assert.equal(await refusedPairingStillStored(stored(holding('aur_clip_r_new')), refused(undefined)), false, 'made without a refresh token: not this pairing')
   assert.equal(await refusedPairingStillStored(stored({ clientId: credentials.clientId, accessToken: 'aur_clip_a_only' }), refused(undefined)), true, 'neither has one')
   assert.equal(await refusedPairingStillStored(stored(null), refused('aur_clip_r_same')), true, 'nothing stored: the cleanup goes ahead')
+  const endedEarlier = Object.defineProperty(refused('aur_clip_r_same'), 'pairingEndedEarlier', { value: true, enumerable: false })
+  assert.equal(await refusedPairingStillStored(stored(null), endedEarlier), false, 'nothing stored, and the pairing had already ended: nothing to clean up')
+  assert.equal(await refusedPairingStillStored(stored(holding('aur_clip_r_same')), endedEarlier), true, 'its earlier cleanup failed: it runs again')
 })
 
 test('remembered tokens past 10 minutes are dropped when new ones are remembered (AUR-219)', async () => {
@@ -832,13 +835,19 @@ test(`a refresh whose pairing ended while it was out is not saved or used (${ref
 }
 
 test('a clip that read a pairing AuroraCloud refused says it was refused, without refreshing it (AUR-219)', async () => {
-  forgetClipperTokens('aur_clip_r_refusedbefore', { refused: true })
-  // The storage listener sees the pairing removed afterwards, without knowing why.
-  forgetClipperTokens('aur_clip_r_refusedbefore')
-  const paths = []
-  const fetchImpl = async (url) => { paths.push(new URL(url).pathname); return jsonResponse(401, { error: 'Invalid clipper access token.' }) }
-  await assert.rejects(createClipperApi({ apiUrl, credentials: holding('aur_clip_r_refusedbefore'), fetchImpl }).listClipperAuthorizations(), (error) => error.status === 401 && error.credential === 'clipper' && error.refreshTokenUsed === 'aur_clip_r_refusedbefore')
-  assert.deepEqual(paths, ['/api/clipper/authorizations'], 'no refresh is sent')
+  // The storage listener, which can't tell why the pairing went, may note it before or after the cleanup.
+  for (const [first, second] of [[{ refused: true }, {}], [{}, { refused: true }]]) {
+    resetClipperTokenMemory()
+    forgetClipperTokens('aur_clip_r_refusedbefore', first)
+    forgetClipperTokens('aur_clip_r_refusedbefore', second)
+    const paths = []
+    const fetchImpl = async (url) => { paths.push(new URL(url).pathname); return jsonResponse(401, { error: 'Invalid clipper access token.' }) }
+    const api = createClipperApi({ apiUrl, credentials: holding('aur_clip_r_refusedbefore'), fetchImpl })
+    await assert.rejects(api.listClipperAuthorizations(), (error) => error.status === 401 && error.credential === 'clipper' && error.refreshTokenUsed === 'aur_clip_r_refusedbefore')
+    assert.deepEqual(paths, ['/api/clipper/authorizations'], 'no refresh is sent')
+    // Called directly, the refresh says which pairing it was for too.
+    await assert.rejects(api.refreshClipperCredential(), (error) => error.status === 401 && error.refreshTokenUsed === 'aur_clip_r_refusedbefore')
+  }
 })
 
 test('when the cleanup after a refusal could not remove the pairing, the next clip is refused the same way and the cleanup runs again (AUR-219)', async () => {
@@ -854,8 +863,87 @@ test('when the cleanup after a refusal could not remove the pairing, the next cl
   const clip = () => encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_cleanupretry'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl })
   await assert.rejects(clip(), /Storage is not available/)
   assert.ok('clipperCredentials' in storage.data, 'the pairing is still stored')
-  paths.length = 0
   await assert.rejects(clip(), (error) => error.status === 401 && error.credential === 'clipper')
-  assert.ok(paths.includes('/api/clipper/token/refresh'), 'asked AuroraCloud again')
   assert.equal('clipperCredentials' in storage.data, false, 'the cleanup ran again')
 })
+
+// Another clip of the same pairing is refreshing; it saves what it gets, as scopedApi does.
+function otherClipRefreshing(storage, refreshToken, next) {
+  let answer
+  const answered = new Promise((resolve) => { answer = resolve })
+  let asked
+  const refreshAsked = new Promise((resolve) => { asked = resolve })
+  const slowRefresh = async (url) => {
+    if (!url.endsWith('/token/refresh')) return jsonResponse(401, {})
+    asked()
+    await answered
+    return jsonResponse(200, next)
+  }
+  const outcome = createClipperApi({ apiUrl, credentials: holding(refreshToken), fetchImpl: slowRefresh, onCredentials: (saved) => storage.set({ clipperCredentials: saved }) }).listClipperAuthorizations().then(() => 'used', (error) => error)
+  return { answer, refreshAsked, outcome }
+}
+
+const revoked = async (url) => {
+  if (url.endsWith('/captures')) return jsonResponse(403, { error: 'Clipper authorization was revoked.' })
+  throw new Error(`Unexpected fetch call to ${url}`)
+}
+
+test('a refresh of a refused pairing answered while the cleanup removes it is not written back (AUR-219)', async () => {
+  const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_race0'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
+  const other = otherClipRefreshing(storage, 'aur_clip_r_race0', { accessToken: 'aur_clip_a_race1', refreshToken: 'aur_clip_r_race1' })
+  await other.refreshAsked
+  const remove = storage.remove
+  storage.remove = async (keys) => {
+    await remove(keys)
+    // The refresh answers while the removal is still out.
+    other.answer()
+    await settleTurns()
+  }
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_race0'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: revoked }), (error) => error.status === 403)
+  const outcome = await other.outcome
+  assert.ok(outcome?.status === 401 && outcome.credential === 'clipper', 'the other clip is refused too')
+  assert.equal('clipperCredentials' in storage.data, false, 'the refused pairing is not written back')
+})
+
+test('when the storage listener notes the removal before the cleanup goes on, a clip that read the pairing still hears it was refused (AUR-219)', async () => {
+  const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_lsn0'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
+  const other = otherClipRefreshing(storage, 'aur_clip_r_lsn0', { accessToken: 'aur_clip_a_lsn1', refreshToken: 'aur_clip_r_lsn1' })
+  await other.refreshAsked
+  const remove = storage.remove
+  storage.remove = async (keys) => {
+    const old = storage.data.clipperCredentials
+    await remove(keys)
+    // background.js's listener, as chrome.storage.onChanged delivers it.
+    forgetClipperTokens(old?.refreshToken ?? null)
+    other.answer()
+    await settleTurns()
+  }
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_lsn0'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: revoked }), (error) => error.status === 403)
+  const outcome = await other.outcome
+  assert.ok(outcome?.status === 401 && outcome.credential === 'clipper', 'pair again, not turned off')
+})
+
+test('a clip that read a refused pairing never removes a pairing completed meanwhile (AUR-219)', async () => {
+  forgetClipperTokens('aur_clip_r_oldpairing', { refused: true })
+  const storage = memoryStorage({ clipperAuthorizations: {} })
+  const fresh = { clientId: credentials.clientId, accessToken: 'aur_clip_a_newpairing', refreshToken: 'aur_clip_r_newpairing' }
+  const get = storage.get
+  let paired = false
+  storage.get = async (keys) => {
+    const result = await get(keys)
+    // The new pairing completes just after the cleanup looked at what is stored.
+    if (!paired && keys && typeof keys === 'object' && 'clipperCredentials' in keys) {
+      paired = true
+      await storage.set({ clipperCredentials: fresh, clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(2)) } })
+    }
+    return result
+  }
+  const fetchImpl = async () => jsonResponse(401, { error: 'Invalid clipper access token.' })
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_oldpairing'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.status === 401 && error.credential === 'clipper')
+  assert.deepEqual(storage.data.clipperCredentials, fresh)
+  assert.deepEqual(Object.keys(storage.data.clipperAuthorizations), [workspaceId])
+})
+
+async function settleTurns(rounds = 20) {
+  for (let index = 0; index < rounds; index += 1) await new Promise((resolve) => setImmediate(resolve))
+}
