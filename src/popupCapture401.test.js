@@ -249,10 +249,11 @@ test('a refused capture token on a shortcut clip leaves a pairing that replaced 
 
 // AuroraCloud refuses the clip's token and its refresh; meanwhile this browser
 // is paired again (new tokens, from the same or another client).
-function pairedAgainWhileOut(fresh) {
+// `settings` is what the new pairing writes to clipperSettings, if anything.
+function pairedAgainWhileOut(fresh, settings = null) {
   const refusing = aurora({ refuse: capturePaths })
   return async (url, init = {}) => {
-    if (new URL(url).pathname === capturesPath) await globalThis.chrome.storage.local.set({ clipperCredentials: fresh })
+    if (new URL(url).pathname === capturesPath) await globalThis.chrome.storage.local.set({ clipperCredentials: fresh, ...(settings ? { clipperSettings: settings } : {}) })
     return refusing(url, init)
   }
 }
@@ -303,14 +304,22 @@ test('when a refused capture token ends the pairing, the worker forgets the repl
   assert.equal(refreshes, 1)
 })
 
+// Disconnect asks first (AUR-218); this confirms it.
+async function disconnect(popup) {
+  await popup.element('signOutReady').click()
+  await settle()
+  assert.equal(popup.element('statusAction').textContent, 'Disconnect')
+  await popup.element('statusAction').click()
+  await settle()
+}
+
 test('Disconnect in the popup makes the worker forget the replaced tokens it remembered', async () => {
   const popup = await loadExtension({ local: { session, ...paired }, sync: { apiUrl, workspaceId: encryptedId }, fetch: aurora() })
   // A refresh in this worker remembers the tokens it replaced.
   const refreshed = async () => jsonResponse(200, { accessToken: 'aur_clip_a_kept1', refreshToken: 'aur_clip_r_kept1' })
   await createClipperApi({ apiUrl, credentials: { clientId: vector.context.clientId, accessToken: 'aur_clip_a_kept0', refreshToken: 'aur_clip_r_kept0' }, fetchImpl: async (url, init) => (url.endsWith('/token/refresh') ? refreshed() : jsonResponse(401, {})) }).listClipperAuthorizations().catch(() => {})
   assert.equal(rememberedClipperTokenCount(), 1)
-  await popup.element('signOutReady').click()
-  await settle()
+  await disconnect(popup)
   assert.equal('clipperCredentials' in popup.chrome.storage.local.data, false)
   assert.equal(rememberedClipperTokenCount(), 0)
 })
@@ -340,24 +349,18 @@ test('a refresh still out when the pairing ends does not put its tokens back', a
   }
   const out = createClipperApi({ apiUrl, credentials: late, fetchImpl }).listClipperAuthorizations().catch(() => {})
   await refreshAsked
-  await popup.element('signOutReady').click()
-  await settle()
+  await disconnect(popup)
   assert.equal('clipperCredentials' in popup.chrome.storage.local.data, false)
   answer()
   await out
   assert.equal(rememberedClipperTokenCount(), 0)
 })
 
-test('a clip that read the pairing before Disconnect neither refreshes it nor puts it back', async () => {
-  let refused = false
+test('a clip that read the pairing before Disconnect sends nothing', async () => {
   const fetch = async (url, init = {}) => {
     const { pathname } = new URL(url)
     if (pathname === '/api/clipper/token/refresh') return jsonResponse(200, { accessToken: 'aur_clip_a_after1', refreshToken: 'aur_clip_r_after1' })
-    if (pathname === capturesPath) {
-      if (refused) return jsonResponse(201, { captureId: JSON.parse(init.body).captureId })
-      refused = true
-      return jsonResponse(401, { error: 'Invalid clipper access token.' })
-    }
+    if (pathname === capturesPath) return jsonResponse(201, { captureId: JSON.parse(init.body).captureId })
     return aurora()(url, init)
   }
   const before = { clientId: vector.context.clientId, accessToken: 'aur_clip_a_before0', refreshToken: 'aur_clip_r_before0' }
@@ -371,7 +374,29 @@ test('a clip that read the pairing before Disconnect neither refreshes it nor pu
   }
   for (const listener of worker.chrome.commands.onCommand.listeners) listener('clip-page', { id: 7, windowId: 1 })
   await until(() => 'lastCapture' in worker.chrome.storage.session.data)
-  assert.equal(refused, true, 'the clip was refused after Disconnect')
+  assert.deepEqual(worker.requests.filter((request) => new URL(request.url).pathname.startsWith('/api/clipper/')), [], 'nothing is sent or refreshed')
+  assert.equal('clipperCredentials' in worker.chrome.storage.local.data, false, 'Disconnect stays')
+  assert.equal('clipperRetryCaptures' in worker.chrome.storage.local.data, false, 'nothing is kept to send later')
+  assert.equal(worker.chrome.storage.session.data.lastCapture.message, 'Encrypted capture was turned off in this browser, so the clip was not sent.')
+})
+
+test('a clip refused as Disconnect lands neither refreshes the pairing nor puts it back', async () => {
+  let worker
+  const fetch = async (url, init = {}) => {
+    const { pathname } = new URL(url)
+    if (pathname === '/api/clipper/token/refresh') return jsonResponse(200, { accessToken: 'aur_clip_a_after1', refreshToken: 'aur_clip_r_after1' })
+    if (pathname === capturesPath) {
+      // Disconnect lands while the clip is on its way, and AuroraCloud refuses it.
+      await worker.chrome.storage.local.remove(['clipperCredentials', 'clipperAuthorizations'])
+      await settle()
+      return jsonResponse(401, { error: 'Invalid clipper access token.' })
+    }
+    return aurora()(url, init)
+  }
+  const before = { clientId: vector.context.clientId, accessToken: 'aur_clip_a_before0', refreshToken: 'aur_clip_r_before0' }
+  worker = await loadExtension({ local: { session, ...paired, clipperCredentials: before }, sync: { apiUrl, workspaceId: encryptedId }, fetch })
+  for (const listener of worker.chrome.commands.onCommand.listeners) listener('clip-page', { id: 7, windowId: 1 })
+  await until(() => 'lastCapture' in worker.chrome.storage.session.data)
   assert.equal(worker.requests.filter((request) => new URL(request.url).pathname === '/api/clipper/token/refresh').length, 0, 'the ended pairing is not refreshed')
   assert.equal(rememberedClipperTokenCount(), 0)
   assert.equal('clipperCredentials' in worker.chrome.storage.local.data, false, 'Disconnect stays: the refreshed pairing is not written back')
@@ -386,6 +411,36 @@ test('paired again with another account: the popup does not tell the person to u
   await settle()
   assert.deepEqual(popup.chrome.storage.local.data.clipperCredentials, fresh)
   assert.equal(popup.statusText(), pairedAgainMessage({ waiting: false }))
+})
+
+test('paired again with another AuroraCloud: the popup does not tell the person to use Retry for a clip saved for the first one', async () => {
+  const fresh = { clientId: vector.context.clientId, accessToken: 'aur_clip_a_otherapi', refreshToken: 'aur_clip_r_otherapi', pairingId: 'pairing-other-api' }
+  const popup = await loadExtension({ local: { session, ...paired, clipperSettings: { apiUrl } }, sync: { apiUrl, workspaceId: encryptedId }, fetch: pairedAgainWhileOut(fresh, { apiUrl: 'https://api.other.example' }) })
+  await popup.clipButton('page').click()
+  await settle()
+  assert.deepEqual(popup.chrome.storage.local.data.clipperCredentials, fresh)
+  assert.equal(popup.chrome.storage.local.data.clipperRetryCaptures?.length, 1, 'the clip waits, saved for the first AuroraCloud')
+  assert.equal(popup.statusText(), pairedAgainMessage({ waiting: false }))
+})
+
+test('Retry with a stored pairing that has no capture token left ends that pairing in the worker, and the sign-in stays', async () => {
+  const waiting = await loadExtension({ local: { session, ...paired }, sync: { apiUrl, workspaceId: encryptedId }, fetch: aurora() })
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch') }
+  await waiting.clipButton('page').click()
+  await settle()
+  assert.equal(waiting.chrome.storage.local.data.clipperRetryCaptures.length, 1)
+  // The stored pairing lost its access token; such a request never reaches
+  // AuroraCloud, so only the worker's own cleanup ends the pairing.
+  const { accessToken: _, ...tokenless } = paired.clipperCredentials
+  const popup = await loadExtension({ local: { ...waiting.chrome.storage.local.data, clipperCredentials: tokenless }, sync: { apiUrl, workspaceId: encryptedId }, fetch: aurora() })
+  const answer = await popup.chrome.runtime.sendMessage({ type: 'AURORA_RETRY_CAPTURE' })
+  assert.equal(answer.status, 401)
+  assert.equal(answer.credential, 'clipper')
+  assert.equal(popup.requests.some((request) => new URL(request.url).pathname.startsWith('/api/clipper/')), false, 'nothing reached AuroraCloud')
+  assert.equal('clipperCredentials' in popup.chrome.storage.local.data, false)
+  assert.equal('clipperAuthorizations' in popup.chrome.storage.local.data, false)
+  assert.deepEqual(popup.chrome.storage.local.data.session, session)
+  assert.equal(popup.chrome.storage.local.data.clipperRetryCaptures.length, 1, 'the waiting clip stays for the next pairing')
 })
 
 for (const signedIn of [true, false]) {
@@ -465,7 +520,8 @@ test('a clip started while the popup reloads the pairing keeps its own status', 
 for (const pairedAgain of [false, true]) {
   test(`a clip that read a pairing another clip's refusal just ended says so in the popup (${pairedAgain ? 'paired again meanwhile' : 'not paired again'})`, async () => {
     const reading = { clientId: vector.context.clientId, accessToken: 'aur_clip_a_justrefused', refreshToken: 'aur_clip_r_justrefused' }
-    const fresh = { clientId: vector.context.clientId, accessToken: 'aur_clip_a_afterrefusal', refreshToken: 'aur_clip_r_afterrefusal' }
+    // Paired again by this build, so with a pairing ID of its own.
+    const fresh = { clientId: vector.context.clientId, accessToken: 'aur_clip_a_afterrefusal', refreshToken: 'aur_clip_r_afterrefusal', pairingId: 'pairing-after-refusal' }
     const fetch = async (url, init = {}) => (new URL(url).pathname === capturesPath ? jsonResponse(401, { error: 'Invalid clipper access token.' }) : aurora()(url, init))
     const worker = await loadExtension({ local: { session, ...paired, clipperCredentials: reading }, sync: { apiUrl, workspaceId: encryptedId }, fetch })
     // While this clip reads the page, another clip's refusal ends the pairing (capture.js's cleanup).
@@ -479,14 +535,16 @@ for (const pairedAgain of [false, true]) {
     }
     for (const listener of worker.chrome.commands.onCommand.listeners) listener('clip-page', { id: 7, windowId: 1 })
     await until(() => 'lastCapture' in worker.chrome.storage.session.data)
-    assert.equal(worker.requests.filter((request) => new URL(request.url).pathname === '/api/clipper/token/refresh').length, 0, 'the refused pairing is not refreshed')
+    assert.equal(worker.requests.filter((request) => new URL(request.url).pathname.startsWith('/api/clipper/')).length, 0, 'nothing is sent with the refused pairing, and it is not refreshed')
+    // Its pairing was gone before it could be kept (AUR-218), so no clip waits.
+    assert.equal('clipperRetryCaptures' in worker.chrome.storage.local.data, false)
 
     const popup = await loadExtension({ local: worker.chrome.storage.local.data, sync: { apiUrl, workspaceId: encryptedId }, session: worker.chrome.storage.session.data, fetch: aurora() })
     if (pairedAgain) {
       assert.deepEqual(popup.chrome.storage.local.data.clipperCredentials, fresh, 'the new pairing stays')
-      assert.equal(popup.statusText(), pairedAgainMessage({ waiting: true }))
+      assert.equal(popup.statusText(), pairedAgainMessage({ waiting: false }))
     } else {
-      assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: true, waiting: true }))
+      assert.equal(popup.statusText(), pairingEndedMessage({ signedIn: true, waiting: false }))
       assert.equal(popup.element('statusAction').textContent, 'Pair again')
     }
   })
@@ -498,7 +556,7 @@ test('when the cleanup after a refusal could not remove the pairing, the next cl
   const remove = worker.chrome.storage.local.remove
   let failures = 1
   worker.chrome.storage.local.remove = async (keys) => {
-    if (failures > 0) { failures -= 1; throw new Error('Storage is not available.') }
+    if (failures > 0 && [keys].flat().includes('clipperCredentials')) { failures -= 1; throw new Error('Storage is not available.') }
     return remove(keys)
   }
   const shortcutClip = async () => {

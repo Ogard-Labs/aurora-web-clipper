@@ -1,3 +1,5 @@
+import { RETRY_MAX_AGE_DAYS } from './clipperState.js'
+
 export function derivePopupState({ session, scopedCredentials, pairing, authorization, busy = false }) {
   if (busy) return { kind: 'busy', encrypted: Boolean(authorization?.captureKey) }
   if (pairing) return { kind: 'approve', encrypted: false }
@@ -36,6 +38,36 @@ export function pairingEndedMessage({ signedIn, waiting = false }) {
 export function pairedAgainMessage({ waiting = false } = {}) {
   const sent = "The clip wasn't sent: this browser was paired again while the clip was on its way. Encrypted capture is still on"
   return waiting ? `${sent}; use Retry pending capture.` : `${sent}. Clip it again.`
+}
+
+const clips = (count) => (count === 1 ? '1 clip' : `${count} clips`)
+
+// Said once, the first time the popup opens after waiting retries expired.
+export function expiredRetriesMessage(count, days = RETRY_MAX_AGE_DAYS) {
+  if (!Number.isSafeInteger(count) || count < 1) return ''
+  return `${clips(count)} that couldn't be sent waited more than ${days} days, so ${count === 1 ? 'it was' : 'they were'} removed from this browser.`
+}
+
+const some = (count) => Number.isSafeInteger(count) && count > 0
+
+// Disconnect asks first, and says what happens to the clips waiting to be
+// sent. With the pairing already gone, encrypted capture is off, so it only
+// offers to clear them.
+export function disconnectConfirmMessage(waiting, { paired = true } = {}) {
+  if (!paired) return some(waiting) ? `Clear ${clips(waiting)} waiting to be sent? ${waiting === 1 ? 'It' : 'They'} will be removed from this browser.` : 'No clips are waiting to be sent.'
+  const ask = 'Turn off encrypted capture in this browser?'
+  return some(waiting) ? `${ask} ${clips(waiting)} waiting to be sent will be cleared.` : `${ask} No clips are waiting to be sent.`
+}
+
+export function disconnectActionLabel(waiting, { paired = true } = {}) {
+  if (!paired) return 'Clear'
+  return some(waiting) ? 'Disconnect and clear' : 'Disconnect'
+}
+
+export function disconnectedMessage(cleared, { paired = true } = {}) {
+  const what = some(cleared) ? `${clips(cleared)} waiting to be sent ${cleared === 1 ? 'was' : 'were'} cleared.` : ''
+  if (!paired) return what || 'No clips are waiting to be sent.'
+  return what ? `Encrypted capture is off in this browser. ${what}` : 'Encrypted capture is off in this browser.'
 }
 
 export function shouldStopPairingPoll(error, expiresAt, now = Date.now()) {

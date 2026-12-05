@@ -40,6 +40,7 @@ You need an Aurora account. Sign in with email and password, or with Google, Git
 
 | Permission | Justification |
 |---|---|
+| `alarms` | While an encrypted clip waits to be retried, checks once an hour whether it has waited 7 days, so the clipper can remove it from the browser. |
 | `activeTab` | Reads the current page, and takes the screenshot, only after the user clicks the toolbar button, a right-click menu item or the keyboard shortcut. |
 | `contextMenus` | Adds Clip page, Clip selection, Clip link and Clip image to the right-click menu. |
 | `identity` | Opens the Google, GitHub, Apple or Microsoft sign-in window when the user chooses one. |

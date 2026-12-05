@@ -49,9 +49,18 @@
 - If the clipper says encrypted capture is paired with another API URL, the API
   URL in Connection settings was changed after pairing. The clipper sends its
   capture token only to the server it was paired with: set that URL again, or
-  disconnect and pair with the new server.
+  disconnect and pair with the new server. Disconnecting clears clips still
+  waiting to be sent.
+- If **Retry pending capture** says a clip was saved under an earlier pairing
+  of this browser, it was saved for another Aurora account or another server.
+  This pairing can't send it; it moves behind the other waiting clips and is
+  removed after 7 days, or when you disconnect or clear waiting clips.
 - A successful encrypted clip may briefly show as pending. It appears in Inbox
   after a trusted Aurora client unlocks and materializes the workspace.
+- An encrypted clip that could not be sent waits for **Retry pending capture**
+  for 7 days. After that the clipper removes it and says so once; clip the
+  page again. Disconnecting also clears waiting clips. If this browser is no
+  longer paired, **Clear waiting clips** clears them.
 
 ## A clip is not saved
 

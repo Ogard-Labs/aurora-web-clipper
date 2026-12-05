@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 
-const requiredPermissions = new Set(['activeTab', 'contextMenus', 'identity', 'scripting', 'storage'])
+const requiredPermissions = new Set(['activeTab', 'alarms', 'contextMenus', 'identity', 'scripting', 'storage'])
 // None of these shows an install warning. A permission outside this list
 // could, and Chrome would disable the extension on update until the user
 // accepts it (NFR-2), so adding one must be a deliberate change here.

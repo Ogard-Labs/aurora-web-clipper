@@ -1,4 +1,5 @@
 import { CLIENT_CAPABILITIES } from './auth.js'
+import { ClipperDisconnectedError } from './clipperState.js'
 
 // `credential` says which credential the failed request was made with:
 // 'clipper' for the clipper's own capture token (and its refresh), 'session'
@@ -16,13 +17,17 @@ export class ClipperApiError extends Error {
 }
 
 // For a refused capture token, the error also keeps (not enumerable, so it is
-// never sent or stored with the error) the refresh token of the credentials it
-// was made with. The worker then ends that pairing only, not one that replaced
-// it while the request was out (endPairingIfRefused in background.js).
+// never sent or stored with the error) the pairing it was made with: its
+// client, pairing ID and refresh token. The cleanup then ends that pairing
+// only, not one that replaced it while the request was out (endRefusedPairing
+// in clipperState.js).
 function madeWith(credential, error, used = null) {
   if (!(error instanceof ClipperApiError)) return error
   if (error.credential === null) error.credential = credential
-  if (credential === 'clipper' && typeof used?.refreshToken === 'string' && !('refreshTokenUsed' in error)) Object.defineProperty(error, 'refreshTokenUsed', { value: used.refreshToken, enumerable: false })
+  if (credential === 'clipper' && used && !('pairingUsed' in error)) {
+    const pairingUsed = { clientId: used.clientId ?? null, pairingId: used.pairingId ?? null, refreshToken: typeof used.refreshToken === 'string' ? used.refreshToken : null }
+    Object.defineProperty(error, 'pairingUsed', { value: pairingUsed, enumerable: false })
+  }
   return error
 }
 
@@ -63,14 +68,24 @@ function endedPairing(refreshToken) {
 
 // A request of a pairing that ended stops as the pairing ended: refused by
 // AuroraCloud (a capture-token 401, so the popup offers to pair again), or
-// turned off in this browser.
-// The 401 says its pairing already ended, so its cleanup runs only while that
-// pairing is still stored (refusedPairingStillStored in capture.js).
-function endedPairingError(ended, refreshToken) {
-  if (!ended.refused) return new ClipperPairingEndedError()
-  const error = madeWith('clipper', new ClipperApiError('Clipper authorization is no longer accepted.', 401, {}, 'clipper'), { refreshToken })
-  Object.defineProperty(error, 'pairingEndedEarlier', { value: true, enumerable: false })
-  return error
+// turned off in this browser. Its cleanup ends only the pairing it was made
+// with, so a pairing made since is never removed (endRefusedPairing in
+// clipperState.js).
+function endedPairingError(ended, used) {
+  if (!ended.refused) return new ClipperDisconnectedError()
+  return madeWith('clipper', new ClipperApiError('Clipper authorization is no longer accepted.', 401, {}, 'clipper'), used)
+}
+
+// A clip or retry that read a pairing which has since ended stops as that
+// pairing ended. Its writes find the pairing gone (ClipperDisconnectedError in
+// clipperState.js); if AuroraCloud refused that pairing, the clip gets the same
+// 401 as any request of it, so the popup offers to pair again rather than
+// saying encrypted capture was turned off. `credentials` are the ones the clip
+// holds now, a refresh included.
+export function asEndedPairing(error, credentials) {
+  if (!(error instanceof ClipperDisconnectedError) || typeof credentials?.refreshToken !== 'string') return error
+  const ended = endedPairing(credentials.refreshToken)
+  return ended?.refused ? endedPairingError(ended, credentials) : error
 }
 
 function rotatedFor(key) {
@@ -88,17 +103,6 @@ export function forgetClipperTokens(endedRefreshToken = null, { refused = false 
   const at = Date.now()
   pruneClipperTokens(at)
   if (typeof endedRefreshToken === 'string') endedRefreshTokens.set(endedRefreshToken, { at, refused: refused || Boolean(endedRefreshTokens.get(endedRefreshToken)?.refused) })
-}
-
-// The same message and code as ClipperDisconnectedError, which #25 adds to
-// clipperState.js for Disconnect; whichever of the two merges second should
-// reuse the other's class.
-export class ClipperPairingEndedError extends Error {
-  constructor() {
-    super('Encrypted capture was turned off in this browser, so the clip was not sent.')
-    this.name = 'ClipperPairingEndedError'
-    this.code = 'CLIPPER_DISCONNECTED'
-  }
 }
 
 // For tests: starts with nothing remembered, no refresh out and no pairing ended.
@@ -154,7 +158,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
     const replacing = currentCredentials.refreshToken
     // A pairing that has ended is not refreshed at all.
     const endedBefore = endedPairing(replacing)
-    if (endedBefore) throw endedPairingError(endedBefore, replacing)
+    if (endedBefore) throw endedPairingError(endedBefore, currentCredentials)
     const key = `${normalizedApiUrl} ${replacing}`
     let tokens = rotatedFor(key)
     if (!tokens) {
@@ -177,7 +181,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
     // cleanup after a refusal): its new tokens are neither saved nor used, so
     // the pairing isn't written back and the clip isn't sent.
     const endedMeanwhile = endedPairing(replacing)
-    if (endedMeanwhile) throw endedPairingError(endedMeanwhile, replacing)
+    if (endedMeanwhile) throw endedPairingError(endedMeanwhile, currentCredentials)
     currentCredentials = { ...currentCredentials, ...tokens }
     await onCredentials?.(currentCredentials)
     return currentCredentials
@@ -185,8 +189,8 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
 
   // Every request made with the capture token, its refresh included. A 401 or
   // 403 is already labelled in scopedOnce, before the cleanup reads the label;
-  // this also labels the 401 for a missing access token, with the refresh
-  // token stored beside it, so the worker can tell which pairing it was.
+  // this also labels the 401 for a missing access token, with the pairing
+  // stored beside it, so the worker can tell which pairing it was.
   async function scoped(run) {
     try {
       return await scopedOnce(run)

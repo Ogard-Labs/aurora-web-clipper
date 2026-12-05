@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import test from 'node:test'
-import { capturePath, chooseWorkspaceId, objectUrl, pairedAgainMessage, providerMarks, shouldStopPairingPoll, workspaceChoices, workspaceLoadProblem, workspaceOptionLabel } from './popupState.js'
+import { capturePath, chooseWorkspaceId, disconnectActionLabel, disconnectConfirmMessage, disconnectedMessage, expiredRetriesMessage, objectUrl, pairedAgainMessage, providerMarks, shouldStopPairingPoll, workspaceChoices, workspaceLoadProblem, workspaceOptionLabel } from './popupState.js'
 
 const futureExpiry = '2026-07-18T15:00:00.000Z'
 const now = Date.parse('2026-07-18T14:00:00.000Z')
@@ -81,4 +81,27 @@ test('a worker that gives no answer asks for a reload, a real failure shows its 
 test('a clip refused after this browser was paired again says encrypted capture is still on', () => {
   assert.equal(pairedAgainMessage({ waiting: true }), "The clip wasn't sent: this browser was paired again while the clip was on its way. Encrypted capture is still on; use Retry pending capture.")
   assert.equal(pairedAgainMessage(), "The clip wasn't sent: this browser was paired again while the clip was on its way. Encrypted capture is still on. Clip it again.")
+})
+
+test('the popup says how many waiting clips expired, and nothing when none did (AUR-218)', () => {
+  assert.equal(expiredRetriesMessage(0), '')
+  assert.equal(expiredRetriesMessage(undefined), '')
+  assert.equal(expiredRetriesMessage(1), "1 clip that couldn't be sent waited more than 7 days, so it was removed from this browser.")
+  assert.equal(expiredRetriesMessage(3), "3 clips that couldn't be sent waited more than 7 days, so they were removed from this browser.")
+})
+
+test("Disconnect's confirm says the waiting clips will be cleared (AUR-218)", () => {
+  assert.equal(disconnectConfirmMessage(2), 'Turn off encrypted capture in this browser? 2 clips waiting to be sent will be cleared.')
+  assert.equal(disconnectConfirmMessage(1), 'Turn off encrypted capture in this browser? 1 clip waiting to be sent will be cleared.')
+  assert.equal(disconnectConfirmMessage(0), 'Turn off encrypted capture in this browser? No clips are waiting to be sent.')
+  assert.equal(disconnectActionLabel(2), 'Disconnect and clear')
+  assert.equal(disconnectActionLabel(0), 'Disconnect')
+  assert.equal(disconnectedMessage(2), 'Encrypted capture is off in this browser. 2 clips waiting to be sent were cleared.')
+  assert.equal(disconnectedMessage(0), 'Encrypted capture is off in this browser.')
+  // With the pairing already gone, encrypted capture is off: it only clears.
+  const unpaired = { paired: false }
+  assert.equal(disconnectConfirmMessage(2, unpaired), 'Clear 2 clips waiting to be sent? They will be removed from this browser.')
+  assert.equal(disconnectConfirmMessage(1, unpaired), 'Clear 1 clip waiting to be sent? It will be removed from this browser.')
+  assert.equal(disconnectActionLabel(1, unpaired), 'Clear')
+  assert.equal(disconnectedMessage(1, unpaired), '1 clip waiting to be sent was cleared.')
 })

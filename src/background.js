@@ -1,23 +1,74 @@
 import { DEFAULT_API_URL, listWorkspacesWithSession, normalizeApiUrl } from './auth.js'
-import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, refusedPairingStillStored, retryPreparedCapture } from './capture.js'
+import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, endRefusedPairing, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, retryPreparedCapture } from './capture.js'
 import { CLIP_PAGE_COMMAND, MENU_ITEMS, SUCCESS_BADGE_MS, badgeFor, requestFromMenu } from './menus.js'
 import { OAuthCancelledError, runOAuthSignIn } from './oauth.js'
 import { forgetClipperTokens } from './clipperApi.js'
+import { RETRY_KEY, createClipperState } from './clipperState.js'
 import { capturePairingRefused } from './popupState.js'
 
 // Every capture, from the popup, the right-click menu or the shortcut, runs
 // through clip() below and reports with report().
 
-// However a pairing ends (refused, Disconnect in the popup, the 403 cleanup),
+// However a pairing ends (refused, Disconnect, the 403 cleanup),
 // the replaced capture tokens this worker remembered go with it.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && 'clipperCredentials' in changes && !changes.clipperCredentials.newValue) forgetClipperTokens(changes.clipperCredentials.oldValue?.refreshToken ?? null)
+})
+
+// Waiting retries past their time limit are dropped by an hourly alarm that
+// exists only while a clip waits, and also when the browser starts, after an
+// install or update, before each clip and retry, and when the popup opens.
+// Every change to them runs here, in this one worker, so they can't race each
+// other (clipperState.js).
+const EXPIRY_ALARM = 'aurora-retry-expiry'
+const retryState = () => createClipperState({ storage: chrome.storage.local })
+
+// Sets the alarm while a clip waits and clears it when none does. Runs one at
+// a time, after every change to the waiting retries (below), so the last run
+// always sees the list as it is now.
+let expirySchedule = Promise.resolve()
+function scheduleExpiry() {
+  const run = expirySchedule.then(async () => {
+    const waiting = (await retryState().getPreparedCaptures()).length
+    if (!waiting) {
+      await chrome.alarms.clear(EXPIRY_ALARM)
+      return
+    }
+    if (!(await chrome.alarms.get(EXPIRY_ALARM))) await chrome.alarms.create(EXPIRY_ALARM, { periodInMinutes: 60 })
+  })
+  expirySchedule = run.catch(() => {})
+  return run
+}
+
+// A clip that starts waiting has the alarm at once, before its send ends: a
+// send on a stalled network can outlast this worker, which Chrome stops.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && RETRY_KEY in changes) void scheduleExpiry().catch(() => {})
+})
+
+// Chrome can lose an alarm (for example when the extension is turned off and
+// on again), so each start of this worker sets it again if a clip waits.
+void scheduleExpiry().catch(() => {})
+
+async function expireRetries() {
+  const dropped = await retryState().dropExpiredCaptures()
+  await scheduleExpiry()
+  return dropped
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === EXPIRY_ALARM) void expireRetries().catch(() => {})
+})
+
+chrome.runtime.onStartup.addListener(() => {
+  void expireRetries().catch(() => {})
 })
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     for (const item of MENU_ITEMS) chrome.contextMenus.create(item)
   })
+  void expireRetries().catch(() => {})
 })
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
@@ -39,17 +90,16 @@ function errorResponse(error) {
 // AuroraCloud refused the clipper's own capture token (and a refresh failed,
 // or the refreshed token was refused too), so the pairing has ended: its
 // credentials and every workspace authorization made under them go. The
-// refused request's own cleanup in capture.js has usually done this and
-// noted the pairing as refused already. A request that had no access token
-// at all never reached AuroraCloud, so it isn't noted as refused, but it
+// refused request's own cleanup in capture.js has usually done this already.
+// A request that had no access token at all never reached AuroraCloud, but it
 // still ends the pairing here. The account session stays. A pairing that
 // replaced the refused one while the request was out (paired again) stays
-// too.
+// too. It runs in the same queue as Disconnect and every other write of the
+// pairing (clipperState.js).
 async function endPairingIfRefused(error) {
   if (!capturePairingRefused(error)) return
   try {
-    if (!(await refusedPairingStillStored(chrome.storage.local, error))) return
-    await chrome.storage.local.remove(['clipperCredentials', 'clipperAuthorizations'])
+    await endRefusedPairing(retryState(), error)
   } catch {
     // Storage failed; the next request is refused the same way.
   }
@@ -131,6 +181,7 @@ async function save(context, request, page, image = null) {
 }
 
 async function clip(request) {
+  await expireRetries().catch(() => {})
   const context = await loadContext()
   if (!context.workspaceId) throw new Error('Choose a workspace in the clipper first.')
   if (!context.authorization && !context.session) throw new Error(context.credentials ? 'Clipper authorization is stale. Pair this browser again in Aurora.' : 'Sign in to the clipper first.')
@@ -236,7 +287,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   // Everything else comes from the popup. The crop overlay above is the only
   // script the clipper puts into a page that sends messages, and a page's tab
-  // may not ask the worker to clip, retry, or use the account session.
+  // may not ask the worker to clip, retry, clear waiting clips, or use the
+  // account session.
   if (sender.tab !== undefined) return false
   if (message?.type === 'AURORA_CAPTURE_ACTIVE_TAB') {
     activeTab().then((tab) => readTab(tab.id, 0)).then((page) => sendResponse({ ok: true, page }), (error) => sendResponse(errorResponse(error)))
@@ -252,6 +304,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'AURORA_FIND_CLIP') {
     findClip(message.url).then((result) => sendResponse({ ok: true, ...result }), (error) => sendResponse(errorResponse(error)))
+    return true
+  }
+  // The popup asks when it opens and after each clip or retry: retries past
+  // their time limit are dropped, and it says how many, once.
+  if (message?.type === 'AURORA_EXPIRE_RETRIES') {
+    expireRetries().then(() => retryState().peekDroppedCount())
+      .then(({ count, through }) => sendResponse({ ok: true, dropped: count, through }), (error) => sendResponse(errorResponse(error)))
+    return true
+  }
+  // The popup has shown that many; the next opening says only newer ones.
+  if (message?.type === 'AURORA_RETRIES_NOTICE_SHOWN') {
+    retryState().acknowledgeDroppedCount(message.through)
+      .then(() => sendResponse({ ok: true }), (error) => sendResponse(errorResponse(error)))
+    return true
+  }
+  // Clears only if the clips waiting are still the ones the person was told
+  // about; otherwise the popup gets the clips waiting now and asks again.
+  if (message?.type === 'AURORA_DISCONNECT') {
+    retryState().disconnect({ expectedCaptureIds: message.expectedCaptureIds })
+      .then((result) => sendResponse({ ok: true, ...result }), (error) => sendResponse(errorResponse(error)))
     return true
   }
   if (message?.type === 'AURORA_RETRY_CAPTURE') {
