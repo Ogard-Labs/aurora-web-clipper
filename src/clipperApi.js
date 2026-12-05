@@ -35,17 +35,29 @@ function madeWith(credential, error, used = null) {
 const clipperRefreshesInFlight = new Map()
 const rotatedClipperTokens = new Map()
 const ROTATED_TOKENS_MEMORY_MS = 10 * 60 * 1000
-// The refresh tokens of pairings that ended, kept as long as the memory
-// above. A request that read the pairing before it ended still holds its
+// The refresh tokens of pairings that ended, for as long as replaced tokens
+// are kept. A request that read the pairing before it ended still holds its
 // tokens; its refresh, out then or started after, puts nothing back.
 const endedRefreshTokens = new Map()
 
-// The replacing tokens are kept no longer than needed: an entry past the limit
-// goes the next time the memory is used, and all of it when the pairing ends.
+// Both are kept no longer than needed: an entry past the limit goes the next
+// time the memory is used, and every replaced token when a pairing ends.
+function pruneClipperTokens(at) {
+  for (const [each, entry] of rotatedClipperTokens) if (at - entry.at >= ROTATED_TOKENS_MEMORY_MS) rotatedClipperTokens.delete(each)
+  for (const [token, endedAt] of endedRefreshTokens) if (at - endedAt >= ROTATED_TOKENS_MEMORY_MS) endedRefreshTokens.delete(token)
+}
+
 function rememberRotated(key, tokens) {
   const at = Date.now()
-  for (const [each, entry] of rotatedClipperTokens) if (at - entry.at >= ROTATED_TOKENS_MEMORY_MS) rotatedClipperTokens.delete(each)
+  pruneClipperTokens(at)
   rotatedClipperTokens.set(key, { tokens, at })
+}
+
+function pairingEnded(refreshToken) {
+  const endedAt = endedRefreshTokens.get(refreshToken)
+  if (endedAt !== undefined && Date.now() - endedAt < ROTATED_TOKENS_MEMORY_MS) return true
+  endedRefreshTokens.delete(refreshToken)
+  return false
 }
 
 function rotatedFor(key) {
@@ -59,8 +71,14 @@ function rotatedFor(key) {
 export function forgetClipperTokens(endedRefreshToken = null) {
   rotatedClipperTokens.clear()
   const at = Date.now()
-  for (const [token, endedAt] of endedRefreshTokens) if (at - endedAt >= ROTATED_TOKENS_MEMORY_MS) endedRefreshTokens.delete(token)
+  pruneClipperTokens(at)
   if (typeof endedRefreshToken === 'string') endedRefreshTokens.set(endedRefreshToken, at)
+}
+
+// For tests: starts with nothing remembered and no pairing ended.
+export function resetClipperTokenMemory() {
+  rotatedClipperTokens.clear()
+  endedRefreshTokens.clear()
 }
 
 // For tests: how many replaced tokens are remembered.
@@ -111,7 +129,7 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
           .then((response) => {
             if (typeof response.accessToken !== 'string' || typeof response.refreshToken !== 'string') throw new ClipperApiError('AuroraCloud returned invalid clipper credentials.', 500, response, 'clipper')
             const next = { accessToken: response.accessToken, refreshToken: response.refreshToken }
-            if (!endedRefreshTokens.has(replacing)) rememberRotated(key, next)
+            if (!pairingEnded(replacing)) rememberRotated(key, next)
             return next
           })
           .finally(() => clipperRefreshesInFlight.delete(key))
