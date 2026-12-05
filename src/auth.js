@@ -216,10 +216,12 @@ async function postRecord({ apiUrl, session, collection, body, fetchImpl }) {
 }
 
 // Every request made with the clipper's account session says `hybrid-read`,
-// the sign-in and the refresh included. AuroraCloud covers an account under its
-// `ready` setting only when every session of it says so; the clipper never
-// opens a copy of a workspace key, so its sessions should never hold that back.
-// Capture-token requests (clipperApi.js) are not account sessions and don't send it.
+// the sign-in and the refresh included, and so does the pairing start, which
+// clipperApi.js makes with that session. AuroraCloud can count an account as
+// ready for newer key copies only when every session of it says so; the
+// clipper never opens a copy of a workspace key, so its sessions should never
+// hold that back. The capture-token requests in clipperApi.js are not account
+// sessions and don't send it.
 export const CLIENT_CAPABILITIES = 'hybrid-read'
 
 async function requestJson({ apiUrl, path, method, body, form, token, fetchImpl }) {

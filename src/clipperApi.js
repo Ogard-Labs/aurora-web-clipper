@@ -1,3 +1,5 @@
+import { CLIENT_CAPABILITIES } from './auth.js'
+
 export class ClipperApiError extends Error {
   constructor(message, status, payload = {}) {
     super(message)
@@ -71,7 +73,9 @@ export function createClipperApi({ apiUrl, credentials, fetchImpl = fetch, permi
   return {
     async startClipperPairing(input) {
       if (!await requestClipperApiOriginPermission(normalizedApiUrl, permissionsApi)) throw new ClipperApiError('Allow the configured AuroraCloud origin before pairing this clipper.', 403)
-      return request('/api/clipper/pairings', { method: 'POST', body: JSON.stringify({ workspaceId: input.workspaceId, deviceId: input.deviceId, deviceLabel: input.deviceLabel, exchangeSecret: input.exchangeSecret }) }, input.sessionToken)
+      // Made with the account session, so it says hybrid-read as every account-session request does (auth.js).
+      const headers = input.sessionToken ? { 'X-Aurora-Client-Capabilities': CLIENT_CAPABILITIES } : {}
+      return request('/api/clipper/pairings', { method: 'POST', headers, body: JSON.stringify({ workspaceId: input.workspaceId, deviceId: input.deviceId, deviceLabel: input.deviceLabel, exchangeSecret: input.exchangeSecret }) }, input.sessionToken)
     },
     pollPairingExchange(input) {
       return request(`/api/clipper/pairings/${encodeURIComponent(input.pairingCode)}/exchange`, { method: 'POST', body: JSON.stringify({ exchangeSecret: input.exchangeSecret }) })

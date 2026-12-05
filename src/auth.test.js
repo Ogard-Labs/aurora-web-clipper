@@ -39,15 +39,17 @@ test('every account-session request says hybrid-read: the password sign-in, the 
   const session = { accessToken: 'access', refreshToken: 'refresh', user: { id: 'user1' } }
   const { fetchImpl, calls } = createFetchStub([
     () => jsonResponse(200, session),
+    () => jsonResponse(200, { mfaId: 'mfa1', otpId: 'otp1', methods: ['email_otp'] }),
     () => jsonResponse(200, session),
     () => jsonResponse(401, { error: 'expired' }),
     () => jsonResponse(200, { ...session, accessToken: 'fresh-access', refreshToken: 'fresh-refresh' }),
     () => jsonResponse(200, { items: [] }),
   ])
   await signIn({ apiUrl: 'https://api.aurora.test', email: 'person@example.test', password: 'synthetic-password', fetchImpl })
+  await requestEmailCode({ apiUrl: 'https://api.aurora.test', email: 'person@example.test', mfaId: 'mfa1', fetchImpl })
   await verifyMfa({ apiUrl: 'https://api.aurora.test', mfaId: 'mfa1', method: 'email_otp', code: '000000', fetchImpl })
   await requestWithSession({ apiUrl: 'https://api.aurora.test', session: { ...session, refreshToken: 'refresh-hybrid-read' }, path: '/api/workspaces', fetchImpl })
-  assert.deepEqual(calls.map((call) => new URL(call.url).pathname), ['/auth/login', '/auth/verify-mfa', '/api/workspaces', '/auth/refresh', '/api/workspaces'])
+  assert.deepEqual(calls.map((call) => new URL(call.url).pathname), ['/auth/login', '/auth/request-otp', '/auth/verify-mfa', '/api/workspaces', '/auth/refresh', '/api/workspaces'])
   for (const call of calls) assert.equal(call.init.headers['X-Aurora-Client-Capabilities'], 'hybrid-read', call.url)
 })
 

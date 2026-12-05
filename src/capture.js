@@ -17,6 +17,16 @@ export const UNUSABLE_CAPTURE_KEY_MESSAGE = "AuroraCloud sent a capture key this
 const UNUSABLE_CAPTURE_KEY_ERRORS = new Set(['CAPTURE_KEM_KEY_REQUIRED', 'CAPTURE_KEM_KEY_INVALID'])
 const IMAGE_MODES = new Set(['screenshot', 'image'])
 
+// A capture key this clipper can't seal to: nothing was sent. Recognised by
+// its class, never by its message, so no server text can be taken for it.
+export class UnusableCaptureKeyError extends Error {
+  constructor() {
+    super(UNUSABLE_CAPTURE_KEY_MESSAGE)
+    this.name = 'UnusableCaptureKeyError'
+    this.code = 'CAPTURE_KEY_UNUSABLE'
+  }
+}
+
 export class CaptureBlockedError extends Error {
   constructor(message, code) {
     super(message)
@@ -312,10 +322,17 @@ export async function quickCapture({ apiUrl, session, workspaceId, mode, page, n
   return { objectId: object.id, session: current }
 }
 
+class NotApprovedError extends Error {
+  constructor() {
+    super('This clipper is no longer approved. Pair it again in Aurora.')
+    this.name = 'NotApprovedError'
+  }
+}
+
 async function refreshAuthorization({ api, storage, workspaceId }) {
   const list = await api.listClipperAuthorizations()
   const next = list.find((item) => item?.workspaceId === workspaceId && item.captureKey?.publicKey)
-  if (!next) throw new Error('This clipper is no longer approved. Pair it again in Aurora.')
+  if (!next) throw new NotApprovedError()
   const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
   await storage.set({ clipperAuthorizations: { ...clipperAuthorizations, [workspaceId]: next } })
   return next
@@ -345,7 +362,7 @@ async function sealToCaptureKey(payload, captureKey, context) {
     return await sealCapturePayload(payload, captureKey, { ...context, version: captureEnvelopeVersionFor(captureKey) })
   } catch (error) {
     if (error.message === 'CAPTURE_TOO_LARGE') throw new Error('This clip is too long to encrypt in one go.')
-    if (UNUSABLE_CAPTURE_KEY_ERRORS.has(error.message)) throw new Error(UNUSABLE_CAPTURE_KEY_MESSAGE)
+    if (UNUSABLE_CAPTURE_KEY_ERRORS.has(error.message)) throw new UnusableCaptureKeyError()
     throw error
   }
 }
@@ -369,15 +386,26 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
     // AuroraCloud serves now. A saved key AuroraCloud has since replaced then
     // never blocks every capture until the clipper is paired again.
     const rotated = error.status === 409 && error.payload?.code === 'CAPTURE_KEY_ROTATED'
-    if (!rotated && error.message !== UNUSABLE_CAPTURE_KEY_MESSAGE) throw error
-    const next = await refreshAuthorization({ api, storage, workspaceId })
+    const unusable = error instanceof UnusableCaptureKeyError
+    if (!rotated && !unusable) throw error
+    let next
+    try {
+      next = await refreshAuthorization({ api, storage, workspaceId })
+    } catch (refreshError) {
+      // An unusable saved key kept nothing and sent nothing. If AuroraCloud
+      // can't be asked for the current key (offline), the popup says why the
+      // clip was not sent, not the network's own error; a clipper that is no
+      // longer approved still says so.
+      if (unusable && !(refreshError instanceof NotApprovedError)) throw error
+      throw refreshError
+    }
     context = { ...context, generation: next.captureKey.generation }
     try {
       await submit(next)
     } catch (resealError) {
       // The popup says the clip was not sent, so the first attempt's waiting
       // copy, sealed for the old key, is not kept either.
-      if (resealError.message === UNUSABLE_CAPTURE_KEY_MESSAGE) await state.clearPreparedCapture(captureId)
+      if (resealError instanceof UnusableCaptureKeyError) await state.clearPreparedCapture(captureId)
       throw resealError
     }
   }
@@ -395,7 +423,8 @@ const hasKemHalf = (captureKey) => captureKey?.kemPublicKey !== undefined && cap
 // attempt did arrive, AuroraCloud answers the resend as a replay. Sealing
 // again is an upgrade, not a condition for sending: if the stored clip can't
 // be opened or the saved key can't be sealed to, the retry goes as it was
-// stored, as it did before envelope version 2.
+// stored, as it did before envelope version 2. If the upgraded retry can't be
+// saved (storage full), it is still sent, and the stored one stays as it was.
 async function withBothKeys({ storage, state, prepared }) {
   if (prepared.envelope.version !== 1 || !prepared.payloadCiphertext) return prepared
   const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
@@ -409,7 +438,11 @@ async function withBothKeys({ storage, state, prepared }) {
   } catch {
     return prepared
   }
-  return state.savePreparedCapture({ context: prepared.context, envelope, receipt: prepared.receipt, plaintext: payload })
+  try {
+    return await state.savePreparedCapture({ context: prepared.context, envelope, receipt: prepared.receipt, plaintext: payload })
+  } catch {
+    return { ...prepared, envelope }
+  }
 }
 
 export async function retryPreparedCapture({ storage, credentials, fetchImpl = fetch }) {
@@ -419,25 +452,31 @@ export async function retryPreparedCapture({ storage, credentials, fetchImpl = f
   const { workspaceId, captureId } = prepared.context
   const { api } = scopedApi({ storage, apiUrl: prepared.context.apiUrl, credentials, workspaceId, fetchImpl })
   const send = (item) => api.submitEncryptedCapture({ workspaceId: item.context.workspaceId, captureId: item.context.captureId, generation: item.context.generation, envelopeVersion: item.envelope.version, envelope: item.envelope })
-  // A retry that would have to be sealed to a key this clipper can't use is
-  // kept, since it may be a clip that can't be made again, but it moves to
-  // the back of the list so the captures behind it can still be retried.
-  const reseal = async (payload, captureKey, context) => {
+  // A retry that can't be sealed again for a rotated key (its stored clip is
+  // missing, from a very old build, or can't be opened; or the new key is one
+  // this clipper can't use) is kept, since it may be a clip that can't be made
+  // again, but it moves to the back of the list so the captures behind it can
+  // still be retried.
+  const deferringIfFails = async (run) => {
     try {
-      return await sealToCaptureKey(payload, captureKey, context)
+      return await run()
     } catch (error) {
-      if (error.message === UNUSABLE_CAPTURE_KEY_MESSAGE) await state.deferPreparedCapture(captureId)
+      await state.deferPreparedCapture(captureId)
       throw error
     }
   }
   try {
     await send(await withBothKeys({ storage, state, prepared }))
   } catch (error) {
-    if (error.status !== 409 || error.payload?.code !== 'CAPTURE_KEY_ROTATED' || !prepared.payloadCiphertext) throw error
+    if (error.status !== 409 || error.payload?.code !== 'CAPTURE_KEY_ROTATED') throw error
+    if (!prepared.payloadCiphertext) {
+      await state.deferPreparedCapture(captureId)
+      throw error
+    }
     const authorization = await refreshAuthorization({ api, storage, workspaceId })
-    const payload = await state.openPreparedPayload(prepared)
+    const payload = await deferringIfFails(() => state.openPreparedPayload(prepared))
     const context = { ...prepared.context, generation: authorization.captureKey.generation }
-    const envelope = await reseal(payload, authorization.captureKey, context)
+    const envelope = await deferringIfFails(() => sealToCaptureKey(payload, authorization.captureKey, context))
     await send(await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload }))
   }
   await state.clearPreparedCapture(captureId)
