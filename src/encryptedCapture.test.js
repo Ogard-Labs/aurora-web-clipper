@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { UNUSABLE_CAPTURE_KEY_MESSAGE, encryptedCapture, retryPreparedCapture } from './capture.js'
-import { openCaptureEnvelope } from './captureEnvelope.js'
+import { openCaptureEnvelope, sealCapturePayload } from './captureEnvelope.js'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
 import { createClipperState } from './clipperState.js'
 import { ml_kem768 } from './vendor/noble/post-quantum/ml-kem.js'
@@ -19,6 +19,11 @@ const kemSecretKey = Buffer.from(ml_kem768.keygen(Buffer.from(vector.kemSeed, 'b
 const bothKeys = (generation) => ({ generation, envelopeVersion: 2, publicKey: vector.recipient.publicKey, kemPublicKey: vector.recipient.kemPublicKey })
 const x25519Only = (generation) => ({ generation, envelopeVersion: 1, publicKey: vector.recipient.publicKey })
 const authorizationWith = (captureKey) => ({ workspaceId, captureKey, limits: {} })
+// A key that says it is both-keys but comes without its ML-KEM half.
+const halfKey = (generation) => ({ ...x25519Only(generation), envelopeVersion: 2 })
+// 1184 bytes of 0xFF: the right length, but every coefficient (4095) is above
+// ML-KEM's modulus (3329), so FIPS 203's modulus check refuses it.
+const outOfRangeKem = (generation) => ({ ...bothKeys(generation), kemPublicKey: Buffer.alloc(1184, 0xff).toString('base64') })
 
 function memoryStorage(initial = {}) {
   const data = structuredClone(initial)
@@ -53,6 +58,7 @@ function stubClipperApi({ submits, currentKey }) {
       const answer = answers.shift()
       if (answer instanceof Error) throw answer
       if (answer === 'rotated') return jsonResponse(409, { code: 'CAPTURE_KEY_ROTATED', captureKey: currentKey })
+      if (answer === 'replay') return jsonResponse(200, { accepted: true, captureId: captures.at(-1).captureId, replay: true })
       return jsonResponse(201, { captureId: captures.at(-1).captureId })
     }
     if (url === `${apiUrl}/api/clipper/authorizations`) return jsonResponse(200, { authorizations: [authorizationWith(currentKey)] })
@@ -163,4 +169,91 @@ test('a stored version 2 envelope without its ML-KEM ciphertext is not kept', as
   await assert.rejects(state.savePreparedCapture({ context, envelope: withoutKem }), /CLIPPER_CAPTURE_INVALID/)
   await state.savePreparedCapture({ context, envelope: vector.envelope })
   assert.deepEqual((await state.getPreparedCaptures()).map((item) => item.envelope), [vector.envelope])
+})
+
+test('an ML-KEM key that fails the FIPS 203 modulus check gets the unusable-key message, and nothing is sent or kept', async () => {
+  const storage = memoryStorage()
+  const api = stubClipperApi({ submits: [], currentKey: null })
+  await assert.rejects(
+    encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(outOfRangeKem(3)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }),
+    (error) => error.message === UNUSABLE_CAPTURE_KEY_MESSAGE,
+  )
+  assert.deepEqual(api.captures, [])
+  assert.deepEqual(await createClipperState({ storage }).getPreparedCaptures(), [])
+})
+
+test('a capture that meets a rotation to an unusable key keeps no waiting copy for the old key', async () => {
+  const storage = memoryStorage()
+  const api = stubClipperApi({ submits: ['rotated'], currentKey: halfKey(4) })
+  await assert.rejects(
+    encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(bothKeys(3)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }),
+    (error) => error.message === UNUSABLE_CAPTURE_KEY_MESSAGE,
+  )
+  assert.equal(api.captures.length, 1)
+  assert.deepEqual(await createClipperState({ storage }).getPreparedCaptures(), [])
+})
+
+test('a retry that meets a rotation to an unusable key is kept but no longer blocks the retries behind it', async () => {
+  const storage = memoryStorage()
+  const api = stubClipperApi({ submits: [new TypeError('Failed to fetch'), new TypeError('Failed to fetch'), 'rotated', 'stored'], currentKey: halfKey(4) })
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }), /Failed to fetch/)
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(bothKeys(3)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }), /Failed to fetch/)
+  const [first, second] = api.captures.map((body) => body.captureId)
+  const state = createClipperState({ storage })
+  assert.deepEqual((await state.getPreparedCaptures()).map((item) => item.context.captureId), [first, second])
+
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), (error) => error.message === UNUSABLE_CAPTURE_KEY_MESSAGE)
+  assert.deepEqual((await state.getPreparedCaptures()).map((item) => item.context.captureId), [second, first])
+
+  const result = await retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl })
+  assert.equal(result.captureId, second)
+  assert.deepEqual(api.captures.at(-1), api.captures[1])
+  const left = await state.getPreparedCaptures()
+  assert.deepEqual(left.map((item) => [item.context.captureId, item.context.generation, item.envelope.version]), [[first, 1, 1]])
+})
+
+// A waiting retry sealed to X25519 alone, as a clipper build from before
+// envelope version 2 sealed it even for a both-keys capture key.
+async function olderBuildRetry(storage, generation) {
+  const context = { apiUrl, workspaceId, clientId: credentials.clientId, captureId: vector.context.captureId, generation }
+  const envelope = await sealCapturePayload(vector.payload, vector.recipient.publicKey, { ...vector.context, generation, version: 1 })
+  return createClipperState({ storage }).savePreparedCapture({ context, envelope, receipt: null, plaintext: vector.payload })
+}
+
+test('a waiting version 1 retry is sealed again to both keys when its capture key has an ML-KEM half', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(bothKeys(3)) } })
+  await olderBuildRetry(storage, 3)
+  // The first attempt did arrive, so AuroraCloud answers the resend as a replay.
+  const api = stubClipperApi({ submits: ['replay'], currentKey: bothKeys(3) })
+
+  const result = await retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl })
+  assert.equal(result.captureId, vector.context.captureId)
+  assert.equal(api.captures.length, 1)
+  const [body] = api.captures
+  assert.equal(body.captureId, vector.context.captureId)
+  assert.deepEqual([body.generation, body.envelopeVersion, body.envelope.version], [3, 2, 2])
+  assert.deepEqual(await openSubmitted(body), vector.payload)
+  assert.deepEqual(await createClipperState({ storage }).getPreparedCaptures(), [])
+})
+
+test('a waiting version 1 retry is resent as it is when its capture key has no ML-KEM half', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(3)) } })
+  const waiting = await olderBuildRetry(storage, 3)
+  const api = stubClipperApi({ submits: ['stored'], currentKey: x25519Only(3) })
+
+  await retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl })
+  assert.equal(api.captures.length, 1)
+  assert.equal(api.captures[0].envelopeVersion, 1)
+  assert.deepEqual(api.captures[0].envelope, waiting.envelope)
+})
+
+test('a waiting version 1 retry for an older generation is left to the rotation answer', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(bothKeys(4)) } })
+  const waiting = await olderBuildRetry(storage, 3)
+  const api = stubClipperApi({ submits: ['rotated', 'stored'], currentKey: bothKeys(4) })
+
+  await retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl })
+  assert.deepEqual(api.captures.map((body) => [body.generation, body.envelopeVersion, body.envelope.version]), [[3, 1, 1], [4, 2, 2]])
+  assert.deepEqual(api.captures[0].envelope, waiting.envelope)
+  assert.deepEqual(await openSubmitted(api.captures[1]), vector.payload)
 })

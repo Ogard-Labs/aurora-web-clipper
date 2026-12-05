@@ -137,6 +137,13 @@ test('version 2 is never sealed to X25519 alone', async () => {
   await assert.rejects(() => sealCapturePayload(vector.payload, { ...vector.recipient, kemPublicKey: vector.recipient.kemPublicKey.slice(0, 64) }, vector.context), /CAPTURE_KEM_KEY_INVALID/)
 })
 
+test('an ML-KEM key of the right length that fails the FIPS 203 modulus check is refused as an invalid key', async () => {
+  // 1184 bytes of 0xFF decode to coefficients of 4095, above the modulus 3329.
+  const outOfRange = Buffer.alloc(1184, 0xff).toString('base64')
+  assert.equal(captureEnvelopeVersionFor({ generation: 3, envelopeVersion: 2, publicKey: vector.recipient.publicKey, kemPublicKey: outOfRange }), 2)
+  await assert.rejects(() => sealCapturePayload(vector.payload, { ...vector.recipient, kemPublicKey: outOfRange }, vector.context), (error) => error.message === 'CAPTURE_KEM_KEY_INVALID')
+})
+
 test('the envelope version follows the capture key: 2 with an ML-KEM half, 1 only without one', () => {
   const { publicKey, kemPublicKey } = vector.recipient
   assert.equal(captureEnvelopeVersionFor({ generation: 3, envelopeVersion: 2, publicKey, kemPublicKey }), 2)

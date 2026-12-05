@@ -7,9 +7,11 @@ import { ml_kem768 } from './vendor/noble/post-quantum/ml-kem.js'
 // `version: 2` seals it to both halves of a both-keys capture key:
 // the same ephemeral X25519 key plus an ML-KEM-768 encapsulation to the key's
 // `kemPublicKey`, and HKDF(ECDH ‖ ML-KEM shared, "aurora-clipper-capture-v2").
-// Breaking X25519 alone, for example with a future quantum computer, then opens
-// nothing. The clipper seals version 2 whenever the capture key has an ML-KEM
-// half, and version 1 only when it has none.
+// Opening a version 2 envelope takes both private halves of the capture key.
+// AuroraCloud keeps both of them wrapped under the workspace key, so a waiting
+// capture is only as well protected as that workspace key's copies are.
+// The clipper seals version 2 whenever the capture key has an ML-KEM half,
+// and version 1 when it has none.
 
 export const CAPTURE_PLAINTEXT_LIMIT_BYTES = 1_048_576
 export const E2EE_MARKER = '__e2ee__'
@@ -195,7 +197,13 @@ export async function sealCapturePayload(payload, recipient, context) {
     if (keys.kemPublicKey === undefined || keys.kemPublicKey === null) throw new Error('CAPTURE_KEM_KEY_REQUIRED')
     const kemPublicKey = decodedBytes(keys.kemPublicKey, KEM_PUBLIC_KEY_BYTES)
     if (!kemPublicKey) throw new Error('CAPTURE_KEM_KEY_INVALID')
-    const kem = ml_kem768.encapsulate(kemPublicKey)
+    let kem
+    try {
+      kem = ml_kem768.encapsulate(kemPublicKey)
+    } catch {
+      // A key of the right length can still fail FIPS 203's modulus check.
+      throw new Error('CAPTURE_KEM_KEY_INVALID')
+    }
     const key = await deriveKey(concatBytes(ecdh, kem.sharedSecret), KDF_CONTEXT_V2)
     return {
       version: 2,

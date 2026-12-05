@@ -367,31 +367,67 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
     if (error.status !== 409 || error.payload?.code !== 'CAPTURE_KEY_ROTATED') throw error
     const next = await refreshAuthorization({ api, storage, workspaceId })
     context = { ...context, generation: next.captureKey.generation }
-    await submit(next)
+    try {
+      await submit(next)
+    } catch (resealError) {
+      // The popup says the clip was not sent, so the first attempt's waiting
+      // copy, sealed for the old key, is not kept either.
+      if (resealError.message === UNUSABLE_CAPTURE_KEY_MESSAGE) await state.clearPreparedCapture(captureId)
+      throw resealError
+    }
   }
   await state.clearPreparedCapture(captureId)
   return { objectId: payload.objectId, captureId, notice: parseTags(tags).length ? TAGS_NOT_SEALED_NOTICE : null }
+}
+
+const hasKemHalf = (captureKey) => captureKey?.kemPublicKey !== undefined && captureKey?.kemPublicKey !== null
+
+// A waiting retry sealed to X25519 alone, for example by a clipper build from
+// before envelope version 2, is sealed again to both keys before it is sent
+// when the saved capture key of the same generation has an ML-KEM half.
+// AuroraCloud would take the version 1 envelope, and it would then wait there
+// sealed to X25519 alone. The capture ID stays the same, so if the first
+// attempt did arrive, AuroraCloud answers the resend as a replay.
+async function withBothKeys({ storage, state, prepared, reseal }) {
+  if (prepared.envelope.version !== 1 || !prepared.payloadCiphertext) return prepared
+  const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
+  const captureKey = clipperAuthorizations?.[prepared.context.workspaceId]?.captureKey
+  if (captureKey?.generation !== prepared.context.generation || !hasKemHalf(captureKey)) return prepared
+  const payload = await state.openPreparedPayload(prepared)
+  const envelope = await reseal(payload, captureKey, prepared.context)
+  return state.savePreparedCapture({ context: prepared.context, envelope, receipt: prepared.receipt, plaintext: payload })
 }
 
 export async function retryPreparedCapture({ storage, credentials, fetchImpl = fetch }) {
   const state = createClipperState({ storage })
   const [prepared] = await state.getPreparedCaptures()
   if (!prepared) return null
-  const { workspaceId } = prepared.context
+  const { workspaceId, captureId } = prepared.context
   const { api } = scopedApi({ storage, apiUrl: prepared.context.apiUrl, credentials, workspaceId, fetchImpl })
   const send = (item) => api.submitEncryptedCapture({ workspaceId: item.context.workspaceId, captureId: item.context.captureId, generation: item.context.generation, envelopeVersion: item.envelope.version, envelope: item.envelope })
+  // A retry that would have to be sealed to a key this clipper can't use is
+  // kept, since it may be a clip that can't be made again, but it moves to
+  // the back of the list so the captures behind it can still be retried.
+  const reseal = async (payload, captureKey, context) => {
+    try {
+      return await sealToCaptureKey(payload, captureKey, context)
+    } catch (error) {
+      if (error.message === UNUSABLE_CAPTURE_KEY_MESSAGE) await state.deferPreparedCapture(captureId)
+      throw error
+    }
+  }
   try {
-    await send(prepared)
+    await send(await withBothKeys({ storage, state, prepared, reseal }))
   } catch (error) {
     if (error.status !== 409 || error.payload?.code !== 'CAPTURE_KEY_ROTATED' || !prepared.payloadCiphertext) throw error
     const authorization = await refreshAuthorization({ api, storage, workspaceId })
     const payload = await state.openPreparedPayload(prepared)
     const context = { ...prepared.context, generation: authorization.captureKey.generation }
-    const envelope = await sealToCaptureKey(payload, authorization.captureKey, context)
+    const envelope = await reseal(payload, authorization.captureKey, context)
     await send(await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload }))
   }
-  await state.clearPreparedCapture(prepared.context.captureId)
-  return { captureId: prepared.context.captureId }
+  await state.clearPreparedCapture(captureId)
+  return { captureId }
 }
 
 export function normalizeUrl(value) {

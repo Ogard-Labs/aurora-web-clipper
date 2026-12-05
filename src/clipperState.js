@@ -117,6 +117,14 @@ export function createClipperState({ storage }) {
       const captures = await this.getPreparedCaptures()
       await storage.set({ [RETRY_KEY]: captures.filter((item) => item.context.captureId !== captureId) })
     },
+    // Moves a waiting capture to the back of the list, so a retry that can't
+    // go through yet doesn't hold up the captures behind it.
+    async deferPreparedCapture(captureId) {
+      const captures = await this.getPreparedCaptures()
+      const item = captures.find((candidate) => candidate.context.captureId === captureId)
+      if (!item) return
+      await storage.set({ [RETRY_KEY]: [...captures.filter((candidate) => candidate !== item), item] })
+    },
   }
 }
 
