@@ -7,12 +7,32 @@ import { createClipperState } from './clipperState.js'
 // Every capture, from the popup, the right-click menu or the shortcut, runs
 // through clip() below and reports with report().
 
-// Waiting retries past their time limit are dropped whenever the worker
-// starts with the browser, after an install or update, before each clip, and
-// when the popup opens. Every change to them runs here, in this one worker,
-// so they can't race each other (clipperState.js).
+// Waiting retries past their time limit are dropped by an hourly alarm that
+// exists only while a clip waits, and also when the browser starts, after an
+// install or update, before each clip and retry, and when the popup opens.
+// Every change to them runs here, in this one worker, so they can't race each
+// other (clipperState.js).
+const EXPIRY_ALARM = 'aurora-retry-expiry'
 const retryState = () => createClipperState({ storage: chrome.storage.local })
-const expireRetries = () => retryState().dropExpiredCaptures()
+
+async function scheduleExpiry() {
+  const waiting = (await retryState().getPreparedCaptures()).length
+  if (!waiting) {
+    await chrome.alarms.clear(EXPIRY_ALARM)
+    return
+  }
+  if (!(await chrome.alarms.get(EXPIRY_ALARM))) await chrome.alarms.create(EXPIRY_ALARM, { periodInMinutes: 60 })
+}
+
+async function expireRetries() {
+  const dropped = await retryState().dropExpiredCaptures()
+  await scheduleExpiry()
+  return dropped
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === EXPIRY_ALARM) void expireRetries().catch(() => {})
+})
 
 chrome.runtime.onStartup.addListener(() => {
   void expireRetries().catch(() => {})
@@ -189,6 +209,8 @@ async function runAndReport(request) {
     response = errorResponse(error)
   }
   if (!response.pending) await report(response, response.tabId ?? request.tabId).catch(() => {})
+  // A clip that could not be sent now waits, so the expiry alarm must exist.
+  await scheduleExpiry().catch(() => {})
   return response
 }
 
@@ -233,22 +255,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     findClip(message.url).then((result) => sendResponse({ ok: true, ...result }), (error) => sendResponse(errorResponse(error)))
     return true
   }
+  // Only the popup sends these two; the scripts the clipper puts into a page
+  // run in that page's tab and may not (one clears every waiting clip).
+  const fromPopup = sender.tab === undefined
   // The popup asks when it opens and after each clip or retry: retries past
   // their time limit are dropped, and it says how many, once.
-  if (message?.type === 'AURORA_EXPIRE_RETRIES') {
-    const state = retryState()
-    state.dropExpiredCaptures().then(() => state.takeDroppedCount())
+  if (message?.type === 'AURORA_EXPIRE_RETRIES' && fromPopup) {
+    expireRetries().then(() => retryState().takeDroppedCount())
       .then((dropped) => sendResponse({ ok: true, dropped }), (error) => sendResponse(errorResponse(error)))
     return true
   }
-  if (message?.type === 'AURORA_DISCONNECT') {
-    retryState().disconnect().then((cleared) => sendResponse({ ok: true, cleared }), (error) => sendResponse(errorResponse(error)))
+  // Clears only if the count of waiting clips is still the one the person
+  // confirmed; otherwise the popup gets the new count and asks again.
+  if (message?.type === 'AURORA_DISCONNECT' && fromPopup) {
+    retryState().disconnect({ expectedWaiting: message.expectedWaiting })
+      .then(async (result) => {
+        await scheduleExpiry().catch(() => {})
+        sendResponse({ ok: true, ...result })
+      }, (error) => sendResponse(errorResponse(error)))
     return true
   }
   if (message?.type === 'AURORA_RETRY_CAPTURE') {
     chrome.storage.local.get({ clipperCredentials: null })
       .then(({ clipperCredentials }) => retryPreparedCapture({ storage: chrome.storage.local, credentials: clipperCredentials }))
       .then((result) => sendResponse({ ok: true, captureId: result?.captureId ?? null }), (error) => sendResponse(errorResponse(error)))
+      .finally(() => scheduleExpiry().catch(() => {}))
     return true
   }
   return false

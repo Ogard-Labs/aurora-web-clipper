@@ -14,15 +14,33 @@ const RETRY_DROPPED_KEY = 'clipperRetriesDropped'
 export const RETRY_MAX_AGE_DAYS = 7
 export const RETRY_MAX_AGE_MS = RETRY_MAX_AGE_DAYS * 24 * 60 * 60 * 1000
 
-// Every change to the waiting retries runs one at a time in this context (the
-// background worker), so a retry being saved can't be lost to a clear or an
-// expiry that read the list before it, and the retry key is never removed
-// while a retry is being sealed with it.
+// Every change to the waiting retries, and every write a clip in progress
+// makes to the pairing, runs one at a time in this context (the background
+// worker). A retry being saved then can't be lost to a clear or an expiry that
+// read the list before it, the retry key is never removed while a retry is
+// being sealed with it, and nothing a clip started before Disconnect writes
+// after it (see ClipperDisconnectedError).
 let retryQueue = Promise.resolve()
 function serially(run) {
   const result = retryQueue.then(run)
   retryQueue = result.catch(() => {})
   return result
+}
+
+// Disconnect ran (or the pairing was replaced) while a clip or retry was in
+// progress: it neither saves nor sends anything for the pairing that ended.
+export class ClipperDisconnectedError extends Error {
+  constructor() {
+    super('Encrypted capture was turned off in this browser, so the clip was not sent.')
+    this.name = 'ClipperDisconnectedError'
+    this.code = 'CLIPPER_DISCONNECTED'
+  }
+}
+
+async function storedClientId(storage) {
+  const current = await storage.get([CREDENTIALS_KEY])
+  const clientId = record(current[CREDENTIALS_KEY])?.clientId
+  return typeof clientId === 'string' ? clientId : null
 }
 
 function b64encode(bytes) {
@@ -93,9 +111,16 @@ async function writeRetries(storage, retries) {
   else await storage.remove([RETRY_KEY, RETRY_PAYLOAD_KEY])
 }
 
-async function retryKey(storage) {
+async function storedRetryKey(storage) {
   const current = await storage.get([RETRY_PAYLOAD_KEY])
-  if (typeof current[RETRY_PAYLOAD_KEY] === 'string') return crypto.subtle.importKey('raw', toArrayBuffer(b64decode(current[RETRY_PAYLOAD_KEY])), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+  return typeof current[RETRY_PAYLOAD_KEY] === 'string' ? crypto.subtle.importKey('raw', toArrayBuffer(b64decode(current[RETRY_PAYLOAD_KEY])), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']) : null
+}
+
+// Only sealing a retry, inside the queue, makes a key; opening one never does,
+// so a retry read after its key was removed can't leave a new key behind.
+async function retryKey(storage) {
+  const stored = await storedRetryKey(storage)
+  if (stored) return stored
   const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'])
   await storage.set({ [RETRY_PAYLOAD_KEY]: b64encode(new Uint8Array(await crypto.subtle.exportKey('raw', key))) })
   return key
@@ -110,7 +135,8 @@ async function encryptRetry(storage, payload, context) {
 }
 
 async function decryptRetry(storage, ciphertext, context) {
-  const key = await retryKey(storage)
+  const key = await storedRetryKey(storage)
+  if (!key) throw new Error('CLIPPER_RETRY_PAYLOAD_UNAVAILABLE')
   const [ivValue, ciphertextValue] = String(ciphertext).split('.', 2)
   if (!ivValue || !ciphertextValue) throw new Error('CLIPPER_RETRY_PAYLOAD_INVALID')
   const aad = new TextEncoder().encode(`${context.workspaceId}|${context.captureId}`)
@@ -130,14 +156,30 @@ export function createClipperState({ storage, now = () => Date.now() }) {
       await storage.set({ [CREDENTIALS_KEY]: credentials, [SETTINGS_KEY]: { apiUrl: exchange.apiUrl, deviceId: exchange.deviceId || null, deviceLabel: exchange.deviceLabel || null }, [AUTHORIZATIONS_KEY]: { ...authorizations, [exchange.authorization.workspaceId]: { workspaceId: exchange.authorization.workspaceId, captureKey: exchange.captureKey, limits: exchange.limits } } })
       return credentials
     },
+    // Refreshed capture tokens are saved only while this pairing is still
+    // the one stored; after Disconnect, or a new pairing, the refresh stops
+    // the request instead of bringing the old pairing back.
     saveCredentials(credentials) {
-      return storage.set({ [CREDENTIALS_KEY]: credentials })
+      return serially(async () => {
+        if (await storedClientId(storage) !== credentials?.clientId) throw new ClipperDisconnectedError()
+        await storage.set({ [CREDENTIALS_KEY]: credentials })
+      })
+    },
+    // The same for a workspace's capture key fetched again after a rotation.
+    saveAuthorization(workspaceId, authorization, clientId) {
+      return serially(async () => {
+        if (await storedClientId(storage) !== clientId) throw new ClipperDisconnectedError()
+        const current = await storage.get([AUTHORIZATIONS_KEY])
+        await storage.set({ [AUTHORIZATIONS_KEY]: { ...(record(current[AUTHORIZATIONS_KEY]) || {}), [workspaceId]: authorization } })
+      })
     },
     // `savedAt` is the time a retry being sealed again was first saved, so it
     // keeps its age even if the expiry dropped it while it was being resealed.
     savePreparedCapture({ context, envelope, receipt = null, plaintext, savedAt: firstSavedAt = null }) {
       if (!validContext(context) || !validEnvelope(envelope)) return Promise.reject(new Error('CLIPPER_CAPTURE_INVALID'))
       return serially(async () => {
+        // A clip that reaches its save after Disconnect keeps nothing.
+        if (!(await storedClientId(storage))) throw new ClipperDisconnectedError()
         const previous = await readRetries(storage)
         const index = previous.findIndex((item) => item.context.captureId === context.captureId)
         // A capture saved again keeps the time it was first saved, so sealing
@@ -195,7 +237,9 @@ export function createClipperState({ storage, now = () => Date.now() }) {
         const kept = captures.filter((item) => at - item.savedAt < RETRY_MAX_AGE_MS)
         const dropped = captures.length - kept.length
         const stamped = captures.some((item, index) => item !== stored[index])
-        if (dropped || stamped || kept.length !== current[RETRY_KEY].length) await writeRetries(storage, kept)
+        // An empty list (older builds leave one after the last send) is
+        // removed too, and with it the key.
+        if (dropped || stamped || !kept.length || kept.length !== current[RETRY_KEY].length) await writeRetries(storage, kept)
         if (dropped) {
           const counted = await storage.get({ [RETRY_DROPPED_KEY]: 0 })
           const before = Number.isSafeInteger(counted[RETRY_DROPPED_KEY]) ? counted[RETRY_DROPPED_KEY] : 0
@@ -215,13 +259,16 @@ export function createClipperState({ storage, now = () => Date.now() }) {
     },
     // Disconnect: the scoped credentials, the workspace authorizations, every
     // waiting retry with its stored clip, and the retry key. The account
-    // session and the connection settings stay. Returns how many retries were
-    // cleared.
-    disconnect() {
+    // session and the connection settings stay. When `expectedWaiting` is
+    // given (the count the person confirmed) and more or fewer retries wait
+    // now, nothing is cleared and the new count comes back, so the popup can
+    // ask again.
+    disconnect({ expectedWaiting } = {}) {
       return serially(async () => {
-        const cleared = (await readRetries(storage)).length
+        const waiting = (await readRetries(storage)).length
+        if (Number.isSafeInteger(expectedWaiting) && waiting !== expectedWaiting) return { disconnected: false, waiting }
         await storage.remove([CREDENTIALS_KEY, AUTHORIZATIONS_KEY, RETRY_KEY, RETRY_PAYLOAD_KEY, RETRY_DROPPED_KEY])
-        return cleared
+        return { disconnected: true, cleared: waiting }
       })
     },
   }

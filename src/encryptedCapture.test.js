@@ -4,7 +4,7 @@ import { UNUSABLE_CAPTURE_KEY_MESSAGE, UnusableCaptureKeyError, encryptedCapture
 import { createClipperApi } from './clipperApi.js'
 import { openCaptureEnvelope, sealCapturePayload } from './captureEnvelope.js'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
-import { RETRY_MAX_AGE_MS, createClipperState } from './clipperState.js'
+import { ClipperDisconnectedError, RETRY_MAX_AGE_MS, createClipperState } from './clipperState.js'
 import { ml_kem768 } from './vendor/noble/post-quantum/ml-kem.js'
 
 // The clipper seals to both keys (envelope version 2) whenever the
@@ -26,8 +26,9 @@ const halfKey = (generation) => ({ ...x25519Only(generation), envelopeVersion: 2
 // ML-KEM's modulus (3329), so FIPS 203's modulus check refuses it.
 const outOfRangeKem = (generation) => ({ ...bothKeys(generation), kemPublicKey: Buffer.alloc(1184, 0xff).toString('base64') })
 
+// A paired browser: the clipper only keeps a retry while its pairing is stored.
 function memoryStorage(initial = {}) {
-  const data = structuredClone(initial)
+  const data = structuredClone({ clipperCredentials: credentials, ...initial })
   return {
     data,
     async get(keys) {
@@ -525,4 +526,50 @@ test('with only retries past the time limit, nothing is sent and nothing is left
   assert.equal(api.captures.length, 0)
   assert.equal('clipperRetryCaptures' in storage.data, false)
   assert.equal('clipperRetryPayloadKey' in storage.data, false)
+})
+
+// AuroraCloud's answer to the first capture POST arrives after the person
+// confirmed Disconnect (AUR-218).
+function disconnectDuringFirstSend({ storage, firstAnswer, currentKey }) {
+  const api = stubClipperApi({ submits: ['stored'], currentKey })
+  let sends = 0
+  const fetchImpl = async (url, init = {}) => {
+    if (url.endsWith('/captures') && init.method === 'POST') {
+      sends += 1
+      if (sends === 1) {
+        await createClipperState({ storage }).disconnect()
+        return firstAnswer
+      }
+    }
+    if (url.endsWith('/token/refresh')) return jsonResponse(200, { accessToken: 'aur_clip_a_new', refreshToken: 'aur_clip_r_new' })
+    return api.fetchImpl(url, init)
+  }
+  return { fetchImpl, sends: () => sends }
+}
+
+const pairingLeft = (storage) => ['clipperCredentials', 'clipperAuthorizations', 'clipperRetryCaptures', 'clipperRetryPayloadKey'].filter((key) => key in storage.data)
+
+test('a clip whose first send meets a rotation after Disconnect is neither sealed again, saved nor sent again (AUR-218)', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
+  const api = disconnectDuringFirstSend({ storage, firstAnswer: jsonResponse(409, { code: 'CAPTURE_KEY_ROTATED' }), currentKey: x25519Only(2) })
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }), ClipperDisconnectedError)
+  assert.equal(api.sends(), 1)
+  assert.deepEqual(pairingLeft(storage), [])
+})
+
+test('a clip whose capture token is refreshed after Disconnect is not sent again, and the token is not saved (AUR-218)', async () => {
+  const storage = memoryStorage()
+  const api = disconnectDuringFirstSend({ storage, firstAnswer: jsonResponse(401, { error: 'Token expired.' }), currentKey: x25519Only(1) })
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials, authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: api.fetchImpl }), ClipperDisconnectedError)
+  assert.equal(api.sends(), 1)
+  assert.deepEqual(pairingLeft(storage), [])
+})
+
+test('a retry whose send meets a rotation after Disconnect is not sealed again or sent again (AUR-218)', async () => {
+  const storage = memoryStorage({ clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(3)) } })
+  await olderBuildRetry(storage, 3)
+  const api = disconnectDuringFirstSend({ storage, firstAnswer: jsonResponse(409, { code: 'CAPTURE_KEY_ROTATED' }), currentKey: x25519Only(4) })
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), ClipperDisconnectedError)
+  assert.equal(api.sends(), 1)
+  assert.deepEqual(pairingLeft(storage), [])
 })

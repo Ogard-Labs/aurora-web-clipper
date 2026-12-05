@@ -1,6 +1,6 @@
 import { createRecordWithSession, listWorkspacesWithSession, requestWithSession } from './auth.js'
 import { ClipperApiError, createClipperApi } from './clipperApi.js'
-import { createClipperState } from './clipperState.js'
+import { ClipperDisconnectedError, createClipperState } from './clipperState.js'
 import { captureEnvelopeVersionFor, sealCapturePayload } from './captureEnvelope.js'
 import { htmlNodesToBlocks } from './tiptapHtml.js'
 
@@ -338,12 +338,12 @@ function refreshUnavailable(error) {
   return error instanceof ClipperApiError && (error.status >= 500 || error.status === 429)
 }
 
-async function refreshAuthorization({ api, storage, workspaceId }) {
+// Saved only while this pairing is still the stored one (clipperState.js).
+async function refreshAuthorization({ api, state, workspaceId, clientId }) {
   const list = await api.listClipperAuthorizations()
   const next = list.find((item) => item?.workspaceId === workspaceId && item.captureKey?.publicKey)
   if (!next) throw new NotApprovedError()
-  const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
-  await storage.set({ clipperAuthorizations: { ...clipperAuthorizations, [workspaceId]: next } })
+  await state.saveAuthorization(workspaceId, next, clientId)
   return next
 }
 
@@ -399,7 +399,7 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
     if (!rotated && !unusable) throw error
     let next
     try {
-      next = await refreshAuthorization({ api, storage, workspaceId })
+      next = await refreshAuthorization({ api, state, workspaceId, clientId: credentials.clientId })
     } catch (refreshError) {
       // An unusable saved key kept nothing and sent nothing. If AuroraCloud
       // can't be asked for the current key (refreshUnavailable), the popup says
@@ -432,7 +432,8 @@ const hasKemHalf = (captureKey) => captureKey?.kemPublicKey !== undefined && cap
 // again is an upgrade, not a condition for sending: if the stored clip can't
 // be opened or the saved key can't be sealed to, the retry goes as it was
 // stored, as it did before envelope version 2. If the upgraded retry can't be
-// saved (storage full), it is still sent, and the stored one stays as it was.
+// saved (storage full), it is still sent, and the stored one stays as it was;
+// after Disconnect, nothing is sent.
 async function withBothKeys({ storage, state, prepared }) {
   if (prepared.envelope.version !== 1 || !prepared.payloadCiphertext) return prepared
   const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
@@ -448,7 +449,8 @@ async function withBothKeys({ storage, state, prepared }) {
   }
   try {
     return await state.savePreparedCapture({ context: prepared.context, envelope, receipt: prepared.receipt, plaintext: payload, savedAt: prepared.savedAt })
-  } catch {
+  } catch (error) {
+    if (error instanceof ClipperDisconnectedError) throw error
     return { ...prepared, envelope }
   }
 }
@@ -483,14 +485,18 @@ export async function retryPreparedCapture({ storage, credentials, fetchImpl = f
       await state.deferPreparedCapture(captureId)
       throw error
     }
-    const authorization = await refreshAuthorization({ api, storage, workspaceId })
+    const authorization = await refreshAuthorization({ api, state, workspaceId, clientId: credentials?.clientId })
     const payload = await deferringIfFails(() => state.openPreparedPayload(prepared))
     const context = { ...prepared.context, generation: authorization.captureKey.generation }
     const envelope = await deferringIfFails(() => sealToCaptureKey(payload, authorization.captureKey, context))
     // Not saved (storage full): sent anyway. The stored copy for the old key
     // stays until a send succeeds, and a resend is answered as a replay.
+    // After Disconnect, nothing is sent.
     const resealed = await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload, savedAt: prepared.savedAt })
-      .catch(() => ({ ...prepared, context, envelope }))
+      .catch((error) => {
+        if (error instanceof ClipperDisconnectedError) throw error
+        return { ...prepared, context, envelope }
+      })
     await send(resealed)
   }
   await state.clearPreparedCapture(captureId)

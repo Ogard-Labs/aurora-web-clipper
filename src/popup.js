@@ -57,7 +57,8 @@ function render() {
   setVisible(form.pairCard, signedIn && !mfa && !pendingPairing && !currentCredentials)
   setVisible(form.signedOutPanel, !signedIn && !mfa)
   setVisible(form.mfaPanel, mfa)
-  setVisible(form.signOutReady, paired)
+  // Also with the pairing gone (revoked), so waiting clips can still be cleared.
+  setVisible(form.signOutReady, paired || pendingRetries.length > 0)
   form.signedInAs.textContent = displayUser(currentSession?.user)
   if (form.sessionAvatar) form.sessionAvatar.textContent = avatarInitials(currentSession?.user)
   if (busy && busyMessage) { form.status.replaceChildren(spinner(), busyMessage) }
@@ -89,9 +90,10 @@ async function loadSettings() {
   form.apiUrl.value = normalizeApiUrl(sync.apiUrl); form.workspaceId.value = sync.workspaceId
   const local = await chrome.storage.local.get({ session: null, clipperCredentials: null, clipperAuthorizations: {}, pendingClipperPairing: null })
   currentSession = validSession(local.session); currentCredentials = validCredentials(local.clipperCredentials); authorizations = validAuthorizations(local.clipperAuthorizations); pendingPairing = validPairing(local.pendingClipperPairing)
-  await loadRetries()
+  // Shown at once from storage; the worker's expiry follows without holding up the popup.
+  pendingRetries = await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures()
   const stored = (await chrome.storage.session.get({ pendingMfa: null })).pendingMfa; if (stored?.mfaId && !currentSession) pendingMfa = stored
-  populateWorkspacePicker(); render(); void showLastCapture(); void previewPage().then(() => findDuplicate()); void loadOAuthProviders(); void loadWorkspaces(); if (pendingPairing) void pollPairing()
+  populateWorkspacePicker(); render(); void loadRetries().then(render); void showLastCapture(); void previewPage().then(() => findDuplicate()); void loadOAuthProviders(); void loadWorkspaces(); if (pendingPairing) void pollPairing()
 }
 
 // A clip from the menu, the shortcut or a screenshot finished while the popup was closed.
@@ -206,19 +208,24 @@ function hideRetryNotice() { form.retryNotice.textContent = ''; setVisible(form.
 
 // Disconnect asks first, saying how many waiting clips it will clear.
 async function confirmDisconnect() {
-  const waiting = (await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures()).length
-  setStatus(disconnectConfirmMessage(waiting)); setStatusAction(disconnectActionLabel(waiting), disconnect)
+  askToDisconnect((await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures()).length)
+}
+
+function askToDisconnect(waiting) {
+  setStatus(disconnectConfirmMessage(waiting)); setStatusAction(disconnectActionLabel(waiting), () => disconnect(waiting))
 }
 
 // The worker clears the credentials, the authorizations and every waiting
-// retry with its key, one at a time with any clip it is saving. A worker from
-// before this popup doesn't answer, so the popup clears them itself.
-async function disconnect() {
+// retry with its key, one at a time with any clip it is saving, but only if
+// as many clips wait as the person confirmed; otherwise it asks again. A
+// worker from before this popup doesn't answer, so the popup clears them itself.
+async function disconnect(expectedWaiting) {
   try {
     setBusy(true); setBusyStatus('Disconnecting...')
-    let response = await chrome.runtime.sendMessage({ type: 'AURORA_DISCONNECT' }).catch(() => undefined)
-    if (response === undefined) response = { ok: true, cleared: await createClipperState({ storage: chrome.storage.local }).disconnect() }
+    let response = await chrome.runtime.sendMessage({ type: 'AURORA_DISCONNECT', expectedWaiting }).catch(() => undefined)
+    if (response === undefined) response = { ok: true, ...await createClipperState({ storage: chrome.storage.local }).disconnect({ expectedWaiting }) }
     if (!response?.ok) throw new Error(response?.error || "Couldn't disconnect this browser.")
+    if (!response.disconnected) { setBusy(false); askToDisconnect(response.waiting); return }
     currentCredentials = null; authorizations = {}; pendingRetries = []; hideRetryNotice(); populateWorkspacePicker()
     setStatus(disconnectedMessage(response.cleared), 'success')
   } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
