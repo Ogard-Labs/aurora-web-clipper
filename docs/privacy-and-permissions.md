@@ -32,8 +32,9 @@ the active tab permission is granted.
   issued it. The session is sent only to that API URL. If the API URL in
   Connection settings changes, the clipper asks you to sign in again there and
   never sends the earlier session to the new address; it stays unused in the
-  browser until you sign in again or set the earlier address back. A 401 from
-  any other address signs nobody out. The storage also holds the scoped clipper
+  browser until you sign in again, set the earlier address back, or select
+  **Remove earlier sign-in**. A 401 from any other address signs nobody out. A
+  sign-in code is sent only to the address that asked for it. The storage also holds the scoped clipper
   credentials, authorization metadata, and encrypted retry envelopes of
   encrypted capture. The capture token is sent only to the AuroraCloud this
   browser was paired with, even if the API URL in Connection settings changes.
@@ -87,6 +88,8 @@ terms apply to data sent there.
 
 - **Sign out** deletes the interactive Aurora session from
   `chrome.storage.local`; it does not revoke an existing scoped pairing.
+  **Remove earlier sign-in** does the same for a session stored for an earlier
+  API URL.
 - When AuroraCloud refuses the clipper's own capture token, and refreshing it
   fails, isn't possible, or gives a token that is refused too, the clipper
   removes its scoped credentials and workspace authorizations from this

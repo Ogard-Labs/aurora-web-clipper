@@ -64,6 +64,12 @@ export function disconnectActionLabel(waiting, { paired = true } = {}) {
   return some(waiting) ? 'Disconnect and clear' : 'Disconnect'
 }
 
+// A sign-in code step started at another address than the one in Connection
+// settings now: the code is not sent there.
+export function codeElsewhereMessage(apiUrl) {
+  return `Sign in again to use ${apiUrl}. The sign-in code was asked for by another address.`
+}
+
 export function disconnectedMessage(cleared, { paired = true } = {}) {
   const what = some(cleared) ? `${clips(cleared)} waiting to be sent ${cleared === 1 ? 'was' : 'were'} cleared.` : ''
   if (!paired) return what || 'No clips are waiting to be sent.'

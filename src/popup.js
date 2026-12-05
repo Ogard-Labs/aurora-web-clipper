@@ -4,7 +4,7 @@ import { createClipperState, retryFitsPairing } from './clipperState.js'
 import { listOAuthProviders, requestOAuthLinkEmail } from './oauth.js'
 import { ensureHostPermission } from './permissions.js'
 import { freshLastCapture } from './menus.js'
-import { accountSessionRefused, appUrl as appUrlFor, capturePairingRefused, capturePath, chooseWorkspaceId, disconnectActionLabel, disconnectConfirmMessage, disconnectedMessage, encryptedCaptureSuccessMessage, expiredRetriesMessage, objectUrl, pairedAgainMessage, pairingEndedMessage, providerMarks, shouldStopPairingPoll, workspaceChoices, workspaceHint, workspaceLoadProblem, workspaceOptionLabel } from './popupState.js'
+import { accountSessionRefused, appUrl as appUrlFor, capturePairingRefused, capturePath, chooseWorkspaceId, codeElsewhereMessage, disconnectActionLabel, disconnectConfirmMessage, disconnectedMessage, encryptedCaptureSuccessMessage, expiredRetriesMessage, objectUrl, pairedAgainMessage, pairingEndedMessage, providerMarks, shouldStopPairingPoll, workspaceChoices, workspaceHint, workspaceLoadProblem, workspaceOptionLabel } from './popupState.js'
 
 const form = Object.fromEntries(['apiUrl','workspaceId','stateConnect','stateApprove','pairingCode','pairingExpiry','openAurora','cancelPairing','previewTitle','previewUrl','signedOutPanel','signedInAs','sessionAvatar','pairClipper','pairingStatus','email','password','signIn','signOut','signOutReady','mfaPanel','mfaHint','mfaMethod','mfaCode','verifyMfa','requestEmailCode','cancelMfa','status','retryNotice','clearRetries','retryCapture','oauthProviders','statusAction','intro','accountBar','pairCard','captureCard','workspaceSelect','workspaceHint','note','tags','duplicate','duplicateOpen'].map((id) => [id, document.querySelector(`#${id}`)]))
 
@@ -103,7 +103,7 @@ async function loadSettings() {
   form.apiUrl.value = normalizeApiUrl(sync.apiUrl); form.workspaceId.value = sync.workspaceId
   const local = await chrome.storage.local.get({ session: null, clipperCredentials: null, clipperAuthorizations: {}, pendingClipperPairing: null, clipperSettings: null })
   takeSession(local.session); currentCredentials = validCredentials(local.clipperCredentials); authorizations = validAuthorizations(local.clipperAuthorizations); pendingPairing = validPairing(local.pendingClipperPairing); pairedApiUrl = local.clipperSettings?.apiUrl ?? null
-  if (sessionElsewhere) setStatus(sessionElsewhereMessage(form.apiUrl.value))
+  if (sessionElsewhere) showSessionElsewhere()
   // Shown at once from storage; the worker's expiry follows without holding up the popup.
   pendingRetries = await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures()
   const stored = (await chrome.storage.session.get({ pendingMfa: null })).pendingMfa; if (stored?.mfaId && !currentSession) pendingMfa = stored
@@ -152,7 +152,7 @@ async function loadWorkspaces() {
   if (!response?.ok) {
     // The worker signed out if the refused session was still the one stored
     // (background.js); a sign-in made since stays.
-    if (response?.status === 401) { if (!takeSession((await chrome.storage.local.get({ session: null })).session)) { forgetSession(); setStatus(sessionElsewhere ? sessionElsewhereMessage(form.apiUrl.value) : SESSION_ENDED, sessionElsewhere ? 'info' : 'error') } return }
+    if (response?.status === 401) { if (!takeSession((await chrome.storage.local.get({ session: null })).session)) { forgetSession(); if (sessionElsewhere) showSessionElsewhere(); else setStatus(SESSION_ENDED, 'error') } return }
     const problem = workspaceLoadProblem(response); setStatus(problem.message, 'error'); if (problem.reload) setStatusAction('Open extensions page', () => chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` })); return
   }
   sessionWorkspaces = response.workspaces; workspacesLoaded = true
@@ -186,13 +186,26 @@ function resetWorkspaces() { sessionWorkspaces = []; workspacesLoaded = false; d
 // Shows the person signed out here; what is stored is left as it is.
 function forgetSession() { currentSession = null; resetWorkspaces(); render() }
 async function clearSession() { forgetSession(); sessionElsewhere = false; pendingMfa = null; await chrome.storage.session.remove('pendingMfa'); await chrome.storage.local.remove('session'); render() }
+// The sign-in stored for another address isn't shown as signed in, so it has
+// its own way out here, as Sign out is for a sign-in in use.
+function showSessionElsewhere() { setStatus(sessionElsewhereMessage(form.apiUrl.value)); setStatusAction('Remove earlier sign-in', async () => { await clearSession(); setStatus('The earlier sign-in was removed from this browser.', 'success') }) }
 
 async function handleSignIn() {
-  try { setBusy(true); setBusyStatus('Signing in...'); const settings = await readSettings(); const email = form.email.value.trim(); const password = form.password.value; if (!email || !password) throw new Error('Email and password are required.'); const result = await signIn({ apiUrl: settings.apiUrl, email, password }); form.password.value = ''; if (result.status === 'mfa_required') { pendingMfa = result.challenge; render(); form.mfaCode.focus(); return } await saveSession(result.session); setStatus('Signed in to Aurora.', 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
+  try { setBusy(true); setBusyStatus('Signing in...'); const settings = await readSettings(); const email = form.email.value.trim(); const password = form.password.value; if (!email || !password) throw new Error('Email and password are required.'); const result = await signIn({ apiUrl: settings.apiUrl, email, password }); form.password.value = ''; if (result.status === 'mfa_required') { pendingMfa = { ...result.challenge, apiUrl: settings.apiUrl }; render(); form.mfaCode.focus(); return } await saveSession(result.session); setStatus('Signed in to Aurora.', 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
 }
 
-async function handleMfaEmail() { if (!pendingMfa?.mfaId) return; try { setBusy(true); setBusyStatus('Sending email code...'); const settings = await readSettings(); pendingMfa = { ...pendingMfa, ...await requestEmailCode({ apiUrl: settings.apiUrl, email: pendingMfa.email || form.email.value.trim(), mfaId: pendingMfa.mfaId }) }; setStatus('Email code sent.', 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) } }
-async function handleMfaVerify() { if (!pendingMfa?.mfaId) return; try { setBusy(true); setBusyStatus('Verifying code...'); const settings = await readSettings(); const method = form.mfaMethod.value || pendingMfa.preferredMethod; if (method === 'email_otp' && !pendingMfa.otpId) pendingMfa = { ...pendingMfa, ...await requestEmailCode({ apiUrl: settings.apiUrl, email: pendingMfa.email || form.email.value.trim(), mfaId: pendingMfa.mfaId }) }; const session = await verifyMfa({ apiUrl: settings.apiUrl, mfaId: pendingMfa.mfaId, otpId: pendingMfa.otpId, method, code: form.mfaCode.value.trim() }); pendingMfa = null; form.mfaCode.value = ''; await saveSession(session); setStatus('Signed in to Aurora.', 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) } }
+// A code step goes only to the address that asked for it (`pendingMfa.apiUrl`).
+// With another address in Connection settings, it ends here, before anything
+// is saved or sent, and the person signs in again there.
+function codeStepElsewhere() {
+  const apiUrl = normalizeApiUrl(form.apiUrl.value)
+  if (typeof pendingMfa?.apiUrl === 'string' && normalizeApiUrl(pendingMfa.apiUrl) === apiUrl) return false
+  pendingMfa = null; form.mfaCode.value = ''; void chrome.storage.session.remove('pendingMfa').catch(() => {}); setStatus(codeElsewhereMessage(apiUrl), 'error'); render()
+  return true
+}
+
+async function handleMfaEmail() { if (!pendingMfa?.mfaId || codeStepElsewhere()) return; try { setBusy(true); setBusyStatus('Sending email code...'); const settings = await readSettings(); pendingMfa = { ...pendingMfa, ...await requestEmailCode({ apiUrl: settings.apiUrl, email: pendingMfa.email || form.email.value.trim(), mfaId: pendingMfa.mfaId }) }; setStatus('Email code sent.', 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) } }
+async function handleMfaVerify() { if (!pendingMfa?.mfaId || codeStepElsewhere()) return; try { setBusy(true); setBusyStatus('Verifying code...'); const settings = await readSettings(); const method = form.mfaMethod.value || pendingMfa.preferredMethod; if (method === 'email_otp' && !pendingMfa.otpId) pendingMfa = { ...pendingMfa, ...await requestEmailCode({ apiUrl: settings.apiUrl, email: pendingMfa.email || form.email.value.trim(), mfaId: pendingMfa.mfaId }) }; const session = await verifyMfa({ apiUrl: settings.apiUrl, mfaId: pendingMfa.mfaId, otpId: pendingMfa.otpId, method, code: form.mfaCode.value.trim() }); pendingMfa = null; form.mfaCode.value = ''; await saveSession(session); setStatus('Signed in to Aurora.', 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) } }
 
 function appUrl() { return appUrlFor(form.apiUrl.value) }
 // The pairing start uses the account session, which goes only to the
@@ -307,14 +320,19 @@ function showPairingEnded({ waitingCaptureId = null, pairedAgain = false } = {},
 
 // A new address in Connection settings. A session issued by another address
 // is not used there, so the person is asked to sign in again; setting its
-// address back uses it again. The address is saved with the next sign-in,
-// clip or pairing (readSettings).
+// address back uses it again. Any other address is saved with the next
+// sign-in, clip or pairing (readSettings).
 async function addressChanged() {
   const before = currentSession?.refreshToken ?? null
   takeSession((await chrome.storage.local.get({ session: null })).session)
-  if ((currentSession?.refreshToken ?? null) === before) { if (sessionElsewhere) setStatus(sessionElsewhereMessage(form.apiUrl.value)); return }
-  resetWorkspaces(); setStatus(sessionElsewhere ? sessionElsewhereMessage(form.apiUrl.value) : ''); render()
-  if (currentSession) void loadWorkspaces()
+  if ((currentSession?.refreshToken ?? null) === before) { if (sessionElsewhere) showSessionElsewhere(); return }
+  resetWorkspaces(); if (sessionElsewhere) showSessionElsewhere(); else setStatus(''); render()
+  if (!currentSession) return
+  // Back at the address that issued the session. The worker lists workspaces
+  // for the saved address, so it is saved now (the person signed in there,
+  // so this browser already allows it).
+  form.apiUrl.value = normalizeApiUrl(form.apiUrl.value); await chrome.storage.sync.set({ apiUrl: form.apiUrl.value })
+  void loadWorkspaces()
 }
 
 function showSaved(message, objectId, apiUrl = form.apiUrl.value) { setStatus(message, 'success'); if (objectId) setStatusAction('Open in Aurora', () => chrome.tabs.create({ url: objectUrl(apiUrl, objectId) })) }

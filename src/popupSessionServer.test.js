@@ -164,3 +164,81 @@ for (const [what, meanwhile, after] of [
     assert.deepEqual(popup.chrome.storage.local.data.session, after)
   })
 }
+
+test('with the saved address elsewhere, typing the issuer back saves it, so its workspaces load', async () => {
+  const popup = await loadExtension({ local: { session }, sync: { apiUrl: other, workspaceId }, fetch: aurora({ refuseAt: other }) })
+  assert.equal(popup.statusText(), sessionElsewhereMessage(other))
+  await changeAddress(popup, issuer)
+  assert.equal(popup.chrome.storage.sync.data.apiUrl, issuer)
+  assert.equal(popup.visible('accountBar'), true)
+  assert.deepEqual(popup.element('workspaceSelect').children.map((option) => option.textContent), ['Open'])
+  assert.deepEqual(bearers(popup), [`${issuer} Bearer issuer-access`])
+})
+
+test('a sign-in stored for another address can be removed from the popup', async () => {
+  const popup = await loadExtension({ local: { session }, sync: { apiUrl: other, workspaceId }, fetch: aurora() })
+  assert.equal(popup.element('statusAction').textContent, 'Remove earlier sign-in')
+  assert.equal(popup.visible('statusAction'), true)
+  await popup.element('statusAction').click()
+  assert.equal('session' in popup.chrome.storage.local.data, false)
+  assert.equal(popup.statusText(), 'The earlier sign-in was removed from this browser.')
+  assert.deepEqual(bearers(popup), [])
+})
+
+for (const button of ['verifyMfa', 'requestEmailCode']) {
+  test(`a sign-in code goes only to the address that asked for it (${button})`, async () => {
+    const fetch = async (url, init = {}) => {
+      const { origin, pathname } = new URL(url)
+      if (origin === issuer && pathname === '/auth/login') return jsonResponse(401, { error: 'Multi-factor authentication required.', email: 'person@example.test', mfaId: 'mfa_1', methods: ['totp', 'email_otp'], preferredMethod: 'totp' })
+      return aurora()(url, init)
+    }
+    const popup = await loadExtension({ sync: { apiUrl: issuer, workspaceId }, fetch })
+    popup.element('email').value = 'person@example.test'
+    popup.element('password').value = 'synthetic-password'
+    await popup.element('signIn').click()
+    assert.equal(popup.visible('mfaPanel'), true)
+
+    await changeAddress(popup, other)
+    const before = popup.requests.length
+    popup.element('mfaCode').value = '000000'
+    await popup.element(button).click()
+    assert.deepEqual(popup.requests.slice(before), [], 'nothing was sent')
+    assert.equal(popup.statusText(), `Sign in again to use ${other}. The sign-in code was asked for by another address.`)
+    assert.equal(popup.visible('mfaPanel'), false)
+    assert.equal(popup.visible('stateConnect'), true)
+    assert.equal(popup.chrome.storage.sync.data.apiUrl, issuer, 'the other address was not saved either')
+  })
+}
+
+test('a sign-in code at the address that asked for it signs in there', async () => {
+  const fetch = async (url, init = {}) => {
+    const { origin, pathname } = new URL(url)
+    if (origin === issuer && pathname === '/auth/login') return jsonResponse(401, { error: 'Multi-factor authentication required.', email: 'person@example.test', mfaId: 'mfa_3', methods: ['totp'], preferredMethod: 'totp' })
+    if (origin === issuer && pathname === '/auth/verify-mfa') return jsonResponse(200, { accessToken: 'issuer-access', refreshToken: 'issuer-refresh-code', user: session.user })
+    return aurora()(url, init)
+  }
+  const popup = await loadExtension({ sync: { apiUrl: issuer, workspaceId }, fetch })
+  popup.element('email').value = 'person@example.test'
+  popup.element('password').value = 'synthetic-password'
+  await popup.element('signIn').click()
+  popup.element('mfaCode').value = '000000'
+  await popup.element('verifyMfa').click()
+  assert.equal(popup.statusText(), 'Signed in to Aurora.')
+  assert.deepEqual(popup.chrome.storage.local.data.session, { accessToken: 'issuer-access', refreshToken: 'issuer-refresh-code', user: session.user, apiUrl: issuer })
+})
+
+test('a provider sign-in that asks for a code keeps the address that asked', async () => {
+  const fetch = async (url) => {
+    const { pathname } = new URL(url)
+    if (pathname === '/auth/oauth/google/start') return jsonResponse(200, { authUrl: 'https://accounts.example.test/auth', state: 'state-1' })
+    if (pathname === '/auth/oauth/google/exchange') return jsonResponse(401, { error: 'Multi-factor authentication required.', email: 'person@example.test', mfaId: 'mfa_2', methods: ['totp'] })
+    return jsonResponse(404, { error: `Not in this test: ${pathname}` })
+  }
+  const popup = await loadExtension({ sync: { apiUrl: issuer, workspaceId }, fetch })
+  popup.chrome.identity.getRedirectURL = (path) => `https://${popup.chrome.runtime.id}.chromiumapp.org/${path}`
+  popup.chrome.identity.launchWebAuthFlow = async () => `https://${popup.chrome.runtime.id}.chromiumapp.org/auth/oauth/google/callback#state=state-1&code=code-1`
+  const answer = await popup.chrome.runtime.sendMessage({ type: 'AURORA_OAUTH_SIGN_IN', provider: 'google', apiUrl: `${issuer}/` })
+  assert.deepEqual(answer, { ok: false, mfa: true })
+  assert.equal(popup.chrome.storage.session.data.pendingMfa.mfaId, 'mfa_2')
+  assert.equal(popup.chrome.storage.session.data.pendingMfa.apiUrl, issuer)
+})

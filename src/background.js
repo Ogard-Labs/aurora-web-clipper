@@ -405,7 +405,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     .then(async (result) => {
       if (result.status === 'mfa_required') {
         // Session storage is memory-only and cleared when the browser closes.
-        await chrome.storage.session.set({ pendingMfa: result.challenge })
+        // The code goes only to the address that asked for it (popup.js).
+        await chrome.storage.session.set({ pendingMfa: { ...result.challenge, apiUrl: normalizeApiUrl(message.apiUrl) } })
         sendResponse({ ok: false, mfa: true })
         return
       }

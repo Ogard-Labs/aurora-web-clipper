@@ -151,6 +151,9 @@ the clipper sends a sign-in only to the address that issued it.
 ## Sign out or uninstall
 
 Select **Sign out** in the popup to delete the locally stored Aurora session.
+If the popup asks you to sign in again because the API URL changed, select
+**Remove earlier sign-in** to delete the session stored for the earlier
+address.
 The API URL and Workspace ID remain so the extension can be reconnected easily.
 Removing the extension deletes its local session from that browser profile.
 Connection settings use browser sync and may exist in another synced profile;
