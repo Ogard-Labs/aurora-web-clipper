@@ -364,7 +364,12 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
   try {
     await submit(authorization)
   } catch (error) {
-    if (error.status !== 409 || error.payload?.code !== 'CAPTURE_KEY_ROTATED') throw error
+    // After a rotation, or when the saved capture key is one this clipper
+    // can't seal to (nothing was sent), the capture is sealed again to the key
+    // AuroraCloud serves now. A saved key AuroraCloud has since replaced then
+    // never blocks every capture until the clipper is paired again.
+    const rotated = error.status === 409 && error.payload?.code === 'CAPTURE_KEY_ROTATED'
+    if (!rotated && error.message !== UNUSABLE_CAPTURE_KEY_MESSAGE) throw error
     const next = await refreshAuthorization({ api, storage, workspaceId })
     context = { ...context, generation: next.captureKey.generation }
     try {
@@ -387,14 +392,23 @@ const hasKemHalf = (captureKey) => captureKey?.kemPublicKey !== undefined && cap
 // when the saved capture key of the same generation has an ML-KEM half.
 // AuroraCloud would take the version 1 envelope, and it would then wait there
 // sealed to X25519 alone. The capture ID stays the same, so if the first
-// attempt did arrive, AuroraCloud answers the resend as a replay.
-async function withBothKeys({ storage, state, prepared, reseal }) {
+// attempt did arrive, AuroraCloud answers the resend as a replay. Sealing
+// again is an upgrade, not a condition for sending: if the stored clip can't
+// be opened or the saved key can't be sealed to, the retry goes as it was
+// stored, as it did before envelope version 2.
+async function withBothKeys({ storage, state, prepared }) {
   if (prepared.envelope.version !== 1 || !prepared.payloadCiphertext) return prepared
   const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
   const captureKey = clipperAuthorizations?.[prepared.context.workspaceId]?.captureKey
   if (captureKey?.generation !== prepared.context.generation || !hasKemHalf(captureKey)) return prepared
-  const payload = await state.openPreparedPayload(prepared)
-  const envelope = await reseal(payload, captureKey, prepared.context)
+  let payload
+  let envelope
+  try {
+    payload = await state.openPreparedPayload(prepared)
+    envelope = await sealToCaptureKey(payload, captureKey, prepared.context)
+  } catch {
+    return prepared
+  }
   return state.savePreparedCapture({ context: prepared.context, envelope, receipt: prepared.receipt, plaintext: payload })
 }
 
@@ -417,7 +431,7 @@ export async function retryPreparedCapture({ storage, credentials, fetchImpl = f
     }
   }
   try {
-    await send(await withBothKeys({ storage, state, prepared, reseal }))
+    await send(await withBothKeys({ storage, state, prepared }))
   } catch (error) {
     if (error.status !== 409 || error.payload?.code !== 'CAPTURE_KEY_ROTATED' || !prepared.payloadCiphertext) throw error
     const authorization = await refreshAuthorization({ api, storage, workspaceId })

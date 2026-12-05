@@ -101,7 +101,12 @@ export function createClipperState({ storage }) {
       const current = await storage.get([RETRY_KEY])
       const previous = Array.isArray(current[RETRY_KEY]) ? current[RETRY_KEY].map(sanitize).filter(Boolean) : []
       const prepared = { context: { ...context }, envelope: storedEnvelope(envelope), receipt, ...(plaintext === undefined ? {} : { payloadCiphertext: await encryptRetry(storage, plaintext, context) }) }
-      await storage.set({ [RETRY_KEY]: [...previous.filter((item) => item.context.captureId !== context.captureId), prepared].slice(-50) })
+      // A capture saved again (sealed again after a rotation, or to both keys)
+      // keeps its place in the list; a new one goes to the back.
+      const index = previous.findIndex((item) => item.context.captureId === context.captureId)
+      const others = previous.filter((item) => item.context.captureId !== context.captureId)
+      const next = index === -1 ? [...others, prepared] : [...others.slice(0, index), prepared, ...others.slice(index)]
+      await storage.set({ [RETRY_KEY]: next.slice(-50) })
       return prepared
     },
     openPreparedPayload(prepared) {

@@ -215,9 +215,17 @@ async function postRecord({ apiUrl, session, collection, body, fetchImpl }) {
   })
 }
 
+// Every request made with the clipper's account session says `hybrid-read`,
+// the sign-in and the refresh included. AuroraCloud covers an account under its
+// `ready` setting only when every session of it says so; the clipper never
+// opens a copy of a workspace key, so its sessions should never hold that back.
+// Capture-token requests (clipperApi.js) are not account sessions and don't send it.
+export const CLIENT_CAPABILITIES = 'hybrid-read'
+
 async function requestJson({ apiUrl, path, method, body, form, token, fetchImpl }) {
   // A FormData body sets its own multipart Content-Type.
   const headers = form ? {} : { 'Content-Type': 'application/json' }
+  headers['X-Aurora-Client-Capabilities'] = CLIENT_CAPABILITIES
   if (token) headers.Authorization = `Bearer ${token}`
 
   // credentials: 'omit' keeps AuroraCloud's web sign-in cookie out of the
