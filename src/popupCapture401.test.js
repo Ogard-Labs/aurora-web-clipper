@@ -62,8 +62,9 @@ test('a 401 for the capture token ends only the pairing: the account sign-in sta
   assert.deepEqual(starts().map((request) => request.authorization), ['Bearer account-access'])
   assert.equal(pairAgain.hidden, true)
   assert.equal(popup.element('stateApprove').hidden, false, 'the new code shows')
-  // Even a second press that got through starts no second pairing.
-  for (const handler of handlers) await handler()
+  // While that pairing waits for approval, neither a late second press of
+  // Pair again nor the Enable encrypted capture button starts another one.
+  for (const handler of [...handlers, ...popup.element('pairClipper').listeners.click]) await handler()
   await settle()
   assert.equal(starts().length, 1)
 })
