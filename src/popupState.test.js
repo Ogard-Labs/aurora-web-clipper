@@ -86,11 +86,17 @@ test('the popup says how many waiting clips expired, and nothing when none did (
 })
 
 test("Disconnect's confirm says the waiting clips will be cleared (AUR-218)", () => {
-  assert.equal(disconnectConfirmMessage(2), 'Turn off encrypted capture in this browser? 2 clips waiting to be sent will be cleared and never sent.')
-  assert.equal(disconnectConfirmMessage(1), 'Turn off encrypted capture in this browser? 1 clip waiting to be sent will be cleared and never sent.')
+  assert.equal(disconnectConfirmMessage(2), 'Turn off encrypted capture in this browser? 2 clips waiting to be sent will be cleared.')
+  assert.equal(disconnectConfirmMessage(1), 'Turn off encrypted capture in this browser? 1 clip waiting to be sent will be cleared.')
   assert.equal(disconnectConfirmMessage(0), 'Turn off encrypted capture in this browser? No clips are waiting to be sent.')
   assert.equal(disconnectActionLabel(2), 'Disconnect and clear')
   assert.equal(disconnectActionLabel(0), 'Disconnect')
   assert.equal(disconnectedMessage(2), 'Encrypted capture is off in this browser. 2 clips waiting to be sent were cleared.')
   assert.equal(disconnectedMessage(0), 'Encrypted capture is off in this browser.')
+  // With the pairing already gone, encrypted capture is off: it only clears.
+  const unpaired = { paired: false }
+  assert.equal(disconnectConfirmMessage(2, unpaired), 'Clear 2 clips waiting to be sent? They will be removed from this browser.')
+  assert.equal(disconnectConfirmMessage(1, unpaired), 'Clear 1 clip waiting to be sent? It will be removed from this browser.')
+  assert.equal(disconnectActionLabel(1, unpaired), 'Clear')
+  assert.equal(disconnectedMessage(1, unpaired), '1 clip waiting to be sent was cleared.')
 })

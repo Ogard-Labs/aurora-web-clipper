@@ -81,10 +81,15 @@ terms apply to data sent there.
 - **Disconnect** removes scoped clipper credentials, workspace authorizations,
   every clip still waiting to be sent, and the browser-local key those clips
   were encrypted with. It asks first and says how many waiting clips it will
-  clear; they are never sent. The interactive session, if any, stays, and so
-  do the connection settings and this browser's random device ID and label
+  clear. A cleared clip is not sent again, but one whose upload had already
+  started when you confirmed can still arrive, since a request on its way
+  can't be called back. The interactive session, if any, stays, and so do the
+  connection settings and this browser's random device ID and label
   (`clipperSettings`), which a later pairing reuses. An administrator can also
   revoke the clipper in Aurora.
+- **Clear waiting clips** shows instead when clips wait but this browser is no
+  longer paired (for example after the pairing was revoked). It clears those
+  clips and their key the same way.
 - **Uninstall** removes the extension and clears its `chrome.storage.local`
   data from that browser profile, including the session. Because connection
   settings use browser sync, they may already exist in another synced browser

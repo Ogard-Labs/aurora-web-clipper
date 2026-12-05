@@ -122,7 +122,8 @@ A clip that could not be sent waits in this browser for 7 days. Within an
 hour after that (or when the browser next starts, if it was closed), it is
 removed together with its locally encrypted copy, and the popup says how many
 clips were removed the next time it opens. **Disconnect** asks first and says
-how many waiting clips it will clear.
+how many waiting clips it will clear. With no pairing left, **Clear waiting
+clips** clears them.
 
 The `activeTab` and `scripting` permissions allow inspection only after you
 invoke the clipper on the active page. Some browser-managed pages, extension

@@ -40,7 +40,8 @@
   after a trusted Aurora client unlocks and materializes the workspace.
 - An encrypted clip that could not be sent waits for **Retry pending capture**
   for 7 days. After that the clipper removes it and says so once; clip the
-  page again. Disconnecting also clears waiting clips.
+  page again. Disconnecting also clears waiting clips. If this browser is no
+  longer paired, **Clear waiting clips** clears them.
 
 ## A clip is not saved
 

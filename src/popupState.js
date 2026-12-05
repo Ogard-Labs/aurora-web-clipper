@@ -20,20 +20,26 @@ export function expiredRetriesMessage(count, days = RETRY_MAX_AGE_DAYS) {
   return `${clips(count)} that couldn't be sent waited more than ${days} days, so ${count === 1 ? 'it was' : 'they were'} removed from this browser.`
 }
 
-// Disconnect asks first, and says what happens to the clips waiting to be sent.
-export function disconnectConfirmMessage(waiting) {
+const some = (count) => Number.isSafeInteger(count) && count > 0
+
+// Disconnect asks first, and says what happens to the clips waiting to be
+// sent. With the pairing already gone, encrypted capture is off, so it only
+// offers to clear them.
+export function disconnectConfirmMessage(waiting, { paired = true } = {}) {
+  if (!paired) return some(waiting) ? `Clear ${clips(waiting)} waiting to be sent? ${waiting === 1 ? 'It' : 'They'} will be removed from this browser.` : 'No clips are waiting to be sent.'
   const ask = 'Turn off encrypted capture in this browser?'
-  if (!Number.isSafeInteger(waiting) || waiting < 1) return `${ask} No clips are waiting to be sent.`
-  return `${ask} ${clips(waiting)} waiting to be sent will be cleared and never sent.`
+  return some(waiting) ? `${ask} ${clips(waiting)} waiting to be sent will be cleared.` : `${ask} No clips are waiting to be sent.`
 }
 
-export function disconnectActionLabel(waiting) {
-  return Number.isSafeInteger(waiting) && waiting > 0 ? 'Disconnect and clear' : 'Disconnect'
+export function disconnectActionLabel(waiting, { paired = true } = {}) {
+  if (!paired) return 'Clear'
+  return some(waiting) ? 'Disconnect and clear' : 'Disconnect'
 }
 
-export function disconnectedMessage(cleared) {
-  if (!Number.isSafeInteger(cleared) || cleared < 1) return 'Encrypted capture is off in this browser.'
-  return `Encrypted capture is off in this browser. ${clips(cleared)} waiting to be sent ${cleared === 1 ? 'was' : 'were'} cleared.`
+export function disconnectedMessage(cleared, { paired = true } = {}) {
+  const what = some(cleared) ? `${clips(cleared)} waiting to be sent ${cleared === 1 ? 'was' : 'were'} cleared.` : ''
+  if (!paired) return what || 'No clips are waiting to be sent.'
+  return what ? `Encrypted capture is off in this browser. ${what}` : 'Encrypted capture is off in this browser.'
 }
 
 export function shouldStopPairingPoll(error, expiresAt, now = Date.now()) {

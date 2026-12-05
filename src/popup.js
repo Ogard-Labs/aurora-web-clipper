@@ -6,7 +6,7 @@ import { ensureHostPermission } from './permissions.js'
 import { freshLastCapture } from './menus.js'
 import { appUrl as appUrlFor, capturePath, chooseWorkspaceId, disconnectActionLabel, disconnectConfirmMessage, disconnectedMessage, encryptedCaptureSuccessMessage, expiredRetriesMessage, objectUrl, providerMarks, shouldStopPairingPoll, workspaceChoices, workspaceHint, workspaceLoadProblem, workspaceOptionLabel } from './popupState.js'
 
-const form = Object.fromEntries(['apiUrl','workspaceId','stateConnect','stateApprove','pairingCode','pairingExpiry','openAurora','cancelPairing','previewTitle','previewUrl','signedOutPanel','signedInAs','sessionAvatar','pairClipper','pairingStatus','email','password','signIn','signOut','signOutReady','mfaPanel','mfaHint','mfaMethod','mfaCode','verifyMfa','requestEmailCode','cancelMfa','status','retryNotice','retryCapture','oauthProviders','statusAction','intro','accountBar','pairCard','captureCard','workspaceSelect','workspaceHint','note','tags','duplicate','duplicateOpen'].map((id) => [id, document.querySelector(`#${id}`)]))
+const form = Object.fromEntries(['apiUrl','workspaceId','stateConnect','stateApprove','pairingCode','pairingExpiry','openAurora','cancelPairing','previewTitle','previewUrl','signedOutPanel','signedInAs','sessionAvatar','pairClipper','pairingStatus','email','password','signIn','signOut','signOutReady','mfaPanel','mfaHint','mfaMethod','mfaCode','verifyMfa','requestEmailCode','cancelMfa','status','retryNotice','clearRetries','retryCapture','oauthProviders','statusAction','intro','accountBar','pairCard','captureCard','workspaceSelect','workspaceHint','note','tags','duplicate','duplicateOpen'].map((id) => [id, document.querySelector(`#${id}`)]))
 
 let currentSession = null
 let currentCredentials = null
@@ -46,7 +46,7 @@ function currentPath() { return capturePath({ choice: currentChoice(), hasCreden
 
 function render() {
   const signedIn = Boolean(currentSession?.accessToken && currentSession?.refreshToken)
-  const paired = Boolean(currentCredentials && Object.keys(authorizations).length)
+  const paired = isPaired()
   const mfa = Boolean(pendingMfa?.mfaId)
   const path = currentPath()
   setVisible(form.intro, !signedIn && !paired)
@@ -57,8 +57,10 @@ function render() {
   setVisible(form.pairCard, signedIn && !mfa && !pendingPairing && !currentCredentials)
   setVisible(form.signedOutPanel, !signedIn && !mfa)
   setVisible(form.mfaPanel, mfa)
-  // Also with the pairing gone (revoked), so waiting clips can still be cleared.
-  setVisible(form.signOutReady, paired || pendingRetries.length > 0)
+  setVisible(form.signOutReady, paired)
+  // With the pairing gone (revoked, or the token refused) and nobody signed
+  // in, the capture card is hidden; waiting clips can still be cleared here.
+  setVisible(form.clearRetries, !paired && pendingRetries.length > 0 && !busy); form.clearRetries.disabled = busy
   form.signedInAs.textContent = displayUser(currentSession?.user)
   if (form.sessionAvatar) form.sessionAvatar.textContent = avatarInitials(currentSession?.user)
   if (busy && busyMessage) { form.status.replaceChildren(spinner(), busyMessage) }
@@ -93,7 +95,7 @@ async function loadSettings() {
   // Shown at once from storage; the worker's expiry follows without holding up the popup.
   pendingRetries = await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures()
   const stored = (await chrome.storage.session.get({ pendingMfa: null })).pendingMfa; if (stored?.mfaId && !currentSession) pendingMfa = stored
-  populateWorkspacePicker(); render(); void loadRetries().then(render); void showLastCapture(); void previewPage().then(() => findDuplicate()); void loadOAuthProviders(); void loadWorkspaces(); if (pendingPairing) void pollPairing()
+  populateWorkspacePicker(); render(); void loadRetries().then(render).catch(() => {}); void showLastCapture(); void previewPage().then(() => findDuplicate()); void loadOAuthProviders(); void loadWorkspaces(); if (pendingPairing) void pollPairing()
 }
 
 // A clip from the menu, the shortcut or a screenshot finished while the popup was closed.
@@ -206,28 +208,34 @@ async function loadRetries() {
 
 function hideRetryNotice() { form.retryNotice.textContent = ''; setVisible(form.retryNotice, false) }
 
-// Disconnect asks first, saying how many waiting clips it will clear.
+function isPaired() { return Boolean(currentCredentials && Object.keys(authorizations).length) }
+
+// Disconnect (or, with no pairing, Clear waiting clips) asks first, saying how
+// many waiting clips it will clear.
 async function confirmDisconnect() {
-  askToDisconnect((await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures()).length)
+  askToDisconnect((await createClipperState({ storage: chrome.storage.local }).getPreparedCaptures()).map((item) => item.context.captureId))
 }
 
-function askToDisconnect(waiting) {
-  setStatus(disconnectConfirmMessage(waiting)); setStatusAction(disconnectActionLabel(waiting), () => disconnect(waiting))
+function askToDisconnect(captureIds) {
+  const paired = isPaired()
+  if (!paired && !captureIds.length) { setStatus(disconnectConfirmMessage(0, { paired })); pendingRetries = []; render(); return }
+  setStatus(disconnectConfirmMessage(captureIds.length, { paired })); setStatusAction(disconnectActionLabel(captureIds.length, { paired }), () => disconnect(captureIds))
 }
 
 // The worker clears the credentials, the authorizations and every waiting
 // retry with its key, one at a time with any clip it is saving, but only if
 // as many clips wait as the person confirmed; otherwise it asks again. A
 // worker from before this popup doesn't answer, so the popup clears them itself.
-async function disconnect(expectedWaiting) {
+async function disconnect(expectedCaptureIds) {
   try {
-    setBusy(true); setBusyStatus('Disconnecting...')
-    let response = await chrome.runtime.sendMessage({ type: 'AURORA_DISCONNECT', expectedWaiting }).catch(() => undefined)
-    if (response === undefined) response = { ok: true, ...await createClipperState({ storage: chrome.storage.local }).disconnect({ expectedWaiting }) }
+    const paired = isPaired()
+    setBusy(true); setBusyStatus(paired ? 'Disconnecting...' : 'Clearing...')
+    let response = await chrome.runtime.sendMessage({ type: 'AURORA_DISCONNECT', expectedCaptureIds }).catch(() => undefined)
+    if (response === undefined) response = { ok: true, ...await createClipperState({ storage: chrome.storage.local }).disconnect({ expectedCaptureIds }) }
     if (!response?.ok) throw new Error(response?.error || "Couldn't disconnect this browser.")
     if (!response.disconnected) { setBusy(false); askToDisconnect(response.waiting); return }
     currentCredentials = null; authorizations = {}; pendingRetries = []; hideRetryNotice(); populateWorkspacePicker()
-    setStatus(disconnectedMessage(response.cleared), 'success')
+    setStatus(disconnectedMessage(response.cleared, { paired }), 'success')
   } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
 }
 
@@ -250,7 +258,7 @@ async function clip(mode) {
   } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
 }
 
-form.signIn.addEventListener('click', handleSignIn); form.statusAction.addEventListener('click', () => statusActionHandler?.()); form.signOut.addEventListener('click', () => clearSession()); form.pairClipper.addEventListener('click', handlePair); form.requestEmailCode.addEventListener('click', handleMfaEmail); form.verifyMfa.addEventListener('click', handleMfaVerify); form.cancelMfa.addEventListener('click', () => { pendingMfa = null; form.mfaCode.value = ''; void chrome.storage.session.remove('pendingMfa'); render() }); for (const button of clipButtons) button.addEventListener('click', () => clip(button.dataset.mode)); form.duplicateOpen.addEventListener('click', () => chrome.tabs.create({ url: objectUrl(form.apiUrl.value, duplicateId) })); form.retryCapture.addEventListener('click', retryCapture); form.openAurora.addEventListener('click', () => chrome.tabs.create({ url: appUrl() })); form.cancelPairing.addEventListener('click', async () => { pendingPairing = null; if (pairingTimer) clearTimeout(pairingTimer); pairingTimer = null; await chrome.storage.local.remove('pendingClipperPairing'); render() }); form.signOutReady.addEventListener('click', () => { void confirmDisconnect() }); form.workspaceSelect.addEventListener('change', () => { form.workspaceId.value = form.workspaceSelect.value; void chrome.storage.sync.set({ workspaceId: form.workspaceId.value }); render(); void findDuplicate() });
+form.signIn.addEventListener('click', handleSignIn); form.statusAction.addEventListener('click', () => statusActionHandler?.()); form.signOut.addEventListener('click', () => clearSession()); form.pairClipper.addEventListener('click', handlePair); form.requestEmailCode.addEventListener('click', handleMfaEmail); form.verifyMfa.addEventListener('click', handleMfaVerify); form.cancelMfa.addEventListener('click', () => { pendingMfa = null; form.mfaCode.value = ''; void chrome.storage.session.remove('pendingMfa'); render() }); for (const button of clipButtons) button.addEventListener('click', () => clip(button.dataset.mode)); form.duplicateOpen.addEventListener('click', () => chrome.tabs.create({ url: objectUrl(form.apiUrl.value, duplicateId) })); form.retryCapture.addEventListener('click', retryCapture); form.openAurora.addEventListener('click', () => chrome.tabs.create({ url: appUrl() })); form.cancelPairing.addEventListener('click', async () => { pendingPairing = null; if (pairingTimer) clearTimeout(pairingTimer); pairingTimer = null; await chrome.storage.local.remove('pendingClipperPairing'); render() }); form.signOutReady.addEventListener('click', () => { void confirmDisconnect() }); form.clearRetries.addEventListener('click', () => { void confirmDisconnect() }); form.workspaceSelect.addEventListener('change', () => { form.workspaceId.value = form.workspaceSelect.value; void chrome.storage.sync.set({ workspaceId: form.workspaceId.value }); render(); void findDuplicate() });
 // A provider sign-in finishes in the background; pick up its session if the popup is still open.
 chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && changes.session) { currentSession = validSession(changes.session.newValue); render() } if (area === 'session' && changes.pendingMfa) { pendingMfa = changes.pendingMfa.newValue?.mfaId ? changes.pendingMfa.newValue : null; render() } })
 loadSettings().catch((error) => setStatus(error.message || String(error), 'error'))

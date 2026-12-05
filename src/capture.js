@@ -1,6 +1,6 @@
 import { createRecordWithSession, listWorkspacesWithSession, requestWithSession } from './auth.js'
 import { ClipperApiError, createClipperApi } from './clipperApi.js'
-import { ClipperDisconnectedError, createClipperState } from './clipperState.js'
+import { ClipperDisconnectedError, ClipperRetryGoneError, createClipperState } from './clipperState.js'
 import { captureEnvelopeVersionFor, sealCapturePayload } from './captureEnvelope.js'
 import { htmlNodesToBlocks } from './tiptapHtml.js'
 
@@ -354,12 +354,8 @@ function scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl }) {
     credentials,
     fetchImpl,
     onCredentials: (next) => state.saveCredentials(next),
-    onAuthorizationStale: async () => {
-      const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
-      delete clipperAuthorizations[workspaceId]
-      await storage.remove('clipperCredentials')
-      await storage.set({ clipperAuthorizations })
-    },
+    // In the queue, and only for the pairing this request was made with.
+    onAuthorizationStale: () => state.dropRefusedAuthorization(workspaceId, credentials?.clientId),
   })
   return { state, api }
 }
@@ -421,6 +417,9 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
   return { objectId: payload.objectId, captureId, notice: parseTags(tags).length ? TAGS_NOT_SEALED_NOTICE : null }
 }
 
+// Errors after which a retry is neither saved again nor sent (clipperState.js).
+const stopsSend = (error) => error instanceof ClipperDisconnectedError || error instanceof ClipperRetryGoneError
+
 const hasKemHalf = (captureKey) => captureKey?.kemPublicKey !== undefined && captureKey?.kemPublicKey !== null
 
 // A waiting retry sealed to X25519 alone, for example by a clipper build from
@@ -433,7 +432,7 @@ const hasKemHalf = (captureKey) => captureKey?.kemPublicKey !== undefined && cap
 // be opened or the saved key can't be sealed to, the retry goes as it was
 // stored, as it did before envelope version 2. If the upgraded retry can't be
 // saved (storage full), it is still sent, and the stored one stays as it was;
-// after Disconnect, nothing is sent.
+// after Disconnect, or once the retry is gone (sent or expired), nothing is sent.
 async function withBothKeys({ storage, state, prepared }) {
   if (prepared.envelope.version !== 1 || !prepared.payloadCiphertext) return prepared
   const { clipperAuthorizations } = await storage.get({ clipperAuthorizations: {} })
@@ -448,9 +447,9 @@ async function withBothKeys({ storage, state, prepared }) {
     return prepared
   }
   try {
-    return await state.savePreparedCapture({ context: prepared.context, envelope, receipt: prepared.receipt, plaintext: payload, savedAt: prepared.savedAt })
+    return await state.savePreparedCapture({ context: prepared.context, envelope, receipt: prepared.receipt, plaintext: payload, resealing: true })
   } catch (error) {
-    if (error instanceof ClipperDisconnectedError) throw error
+    if (stopsSend(error)) throw error
     return { ...prepared, envelope }
   }
 }
@@ -463,7 +462,13 @@ export async function retryPreparedCapture({ storage, credentials, fetchImpl = f
   if (!prepared) return null
   const { workspaceId, captureId } = prepared.context
   const { api } = scopedApi({ storage, apiUrl: prepared.context.apiUrl, credentials, workspaceId, fetchImpl })
-  const send = (item) => api.submitEncryptedCapture({ workspaceId: item.context.workspaceId, captureId: item.context.captureId, generation: item.context.generation, envelopeVersion: item.envelope.version, envelope: item.envelope })
+  // Each send first checks, in the queue, that the pairing is still stored and
+  // the retry still waits: after Disconnect, or once the retry is gone, nothing
+  // is sent.
+  const send = async (item) => {
+    await state.checkRetryCanBeSent(captureId, credentials?.clientId)
+    return api.submitEncryptedCapture({ workspaceId: item.context.workspaceId, captureId: item.context.captureId, generation: item.context.generation, envelopeVersion: item.envelope.version, envelope: item.envelope })
+  }
   // A retry that can't be sealed again for a rotated key (its stored clip is
   // missing, from a very old build, or can't be opened; or the new key is one
   // this clipper can't use) is kept, since it may be a clip that can't be made
@@ -491,10 +496,10 @@ export async function retryPreparedCapture({ storage, credentials, fetchImpl = f
     const envelope = await deferringIfFails(() => sealToCaptureKey(payload, authorization.captureKey, context))
     // Not saved (storage full): sent anyway. The stored copy for the old key
     // stays until a send succeeds, and a resend is answered as a replay.
-    // After Disconnect, nothing is sent.
-    const resealed = await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload, savedAt: prepared.savedAt })
+    // After Disconnect, or once the retry is gone, nothing is sent.
+    const resealed = await state.savePreparedCapture({ context, envelope, receipt: null, plaintext: payload, resealing: true })
       .catch((error) => {
-        if (error instanceof ClipperDisconnectedError) throw error
+        if (stopsSend(error)) throw error
         return { ...prepared, context, envelope }
       })
     await send(resealed)

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
 import { RETRY_MAX_AGE_MS, createClipperState } from './clipperState.js'
 import { loadExtension, settle, until } from './popupHarness.js'
 
@@ -58,10 +59,12 @@ test("Disconnect asks first, saying the waiting clips will be cleared, and clear
   const popup = await loadExtension({ local: { ...paired, ...retries, session }, sync })
   const local = popup.chrome.storage.local.data
 
+  assert.equal(popup.visible('signOutReady'), true)
+  assert.equal(popup.visible('clearRetries'), false, 'paired: Disconnect is the way to clear them')
   await popup.element('signOutReady').click()
-  assert.equal(popup.statusText(), 'Turn off encrypted capture in this browser? 2 clips waiting to be sent will be cleared and never sent.')
+  assert.equal(popup.statusText(), 'Turn off encrypted capture in this browser? 2 clips waiting to be sent will be cleared.')
   const confirm = popup.element('statusAction')
-  assert.equal(confirm.hidden, false)
+  assert.equal(popup.visible('statusAction'), true)
   assert.equal(confirm.textContent, 'Disconnect and clear')
   assert.equal(local.clipperRetryCaptures.length, 2, 'nothing is cleared before the person confirms')
   assert.ok(local.clipperCredentials)
@@ -114,7 +117,7 @@ test('Disconnect asks again when another clip started waiting after it asked', a
   const retries = await withRetries(60_000, 'capture_a')
   const popup = await loadExtension({ local: { ...paired, ...retries }, sync })
   await popup.element('signOutReady').click()
-  assert.equal(popup.statusText(), 'Turn off encrypted capture in this browser? 1 clip waiting to be sent will be cleared and never sent.')
+  assert.equal(popup.statusText(), 'Turn off encrypted capture in this browser? 1 clip waiting to be sent will be cleared.')
 
   // A shortcut clip fails and waits while the question is open.
   const more = await withRetries(1000, 'capture_b')
@@ -122,7 +125,7 @@ test('Disconnect asks again when another clip started waiting after it asked', a
   local.clipperRetryCaptures.push(...more.clipperRetryCaptures)
 
   await popup.element('statusAction').click()
-  assert.equal(popup.statusText(), 'Turn off encrypted capture in this browser? 2 clips waiting to be sent will be cleared and never sent.')
+  assert.equal(popup.statusText(), 'Turn off encrypted capture in this browser? 2 clips waiting to be sent will be cleared.')
   assert.equal(local.clipperRetryCaptures.length, 2, 'nothing was cleared')
   assert.ok(local.clipperCredentials)
 
@@ -131,16 +134,41 @@ test('Disconnect asks again when another clip started waiting after it asked', a
   assert.equal('clipperRetryCaptures' in local, false)
 })
 
-test('with the pairing gone but clips still waiting, Disconnect shows so they can be cleared', async () => {
-  const session = { accessToken: 'session-access', refreshToken: 'session-refresh', user: { email: 'person@example.test' } }
+// After pairing, the account sign-in is gone; after a revoke, the pairing is
+// too. Clips that still wait must then be clearable from what is on screen.
+for (const signedIn of [false, true]) {
+  test(`with the pairing gone and clips still waiting, Clear waiting clips shows and clears them (${signedIn ? 'signed in' : 'not signed in'})`, async () => {
+    const session = { accessToken: 'session-access', refreshToken: 'session-refresh', user: { email: 'person@example.test' } }
+    const { clipperCredentials: _pairing, ...retries } = await withRetries(60_000, 'capture_a')
+    const popup = await loadExtension({ local: { ...retries, ...(signedIn ? { session } : {}) }, sync })
+    assert.equal(popup.visible('clearRetries'), true)
+    assert.equal(popup.visible('signOutReady'), false, 'nothing is paired to disconnect')
+
+    await popup.element('clearRetries').click()
+    assert.equal(popup.statusText(), 'Clear 1 clip waiting to be sent? It will be removed from this browser.')
+    assert.equal(popup.element('statusAction').textContent, 'Clear')
+    assert.equal(popup.chrome.storage.local.data.clipperRetryCaptures.length, 1, 'nothing is cleared before the person confirms')
+    await popup.element('statusAction').click()
+    assert.equal(popup.statusText(), '1 clip waiting to be sent was cleared.')
+    assert.equal('clipperRetryCaptures' in popup.chrome.storage.local.data, false)
+    assert.equal('clipperRetryPayloadKey' in popup.chrome.storage.local.data, false)
+    assert.equal(popup.visible('clearRetries'), false)
+    assert.equal(popup.visible('retryCapture'), false)
+  })
+}
+
+test('Disconnect asks again when other clips wait than the ones it named, even as many', async () => {
   const retries = await withRetries(60_000, 'capture_a')
-  const popup = await loadExtension({ local: { ...retries, session }, sync })
-  assert.equal(popup.element('signOutReady').hidden, false)
+  const popup = await loadExtension({ local: { ...paired, ...retries }, sync })
   await popup.element('signOutReady').click()
+  // capture_a is sent by a retry and capture_b starts waiting while the question is open.
+  const more = await withRetries(1000, 'capture_b')
+  const local = popup.chrome.storage.local.data
+  local.clipperRetryCaptures = more.clipperRetryCaptures
   await popup.element('statusAction').click()
-  assert.equal('clipperRetryCaptures' in popup.chrome.storage.local.data, false)
-  assert.equal('clipperRetryPayloadKey' in popup.chrome.storage.local.data, false)
-  assert.equal(popup.element('signOutReady').hidden, true)
+  assert.equal(popup.statusText(), 'Turn off encrypted capture in this browser? 1 clip waiting to be sent will be cleared.')
+  assert.equal(local.clipperRetryCaptures.length, 1, 'nothing was cleared')
+  assert.ok(local.clipperCredentials)
 })
 
 test('while a clip waits an hourly alarm drops it once it expires, even if nobody opens the clipper; then the alarm goes', async () => {
@@ -165,4 +193,50 @@ test('a script in a page tab cannot ask the worker to disconnect or expire', asy
   assert.equal(await popup.fromTab({ type: 'AURORA_EXPIRE_RETRIES' }), undefined)
   assert.ok(popup.chrome.storage.local.data.clipperCredentials)
   assert.equal(popup.chrome.storage.local.data.clipperRetryCaptures.length, 1)
+})
+
+// A paired encrypted workspace a shortcut clip can seal to.
+const encryptedId = 'wsencrypted0001'
+const sealing = {
+  clipperCredentials: { clientId: vector.context.clientId, accessToken: 'aur_clip_a_test', refreshToken: 'aur_clip_r_test' },
+  clipperAuthorizations: { [encryptedId]: { workspaceId: encryptedId, captureKey: { generation: 1, envelopeVersion: 1, publicKey: vector.recipient.publicKey }, limits: {} } },
+}
+const shortcut = (popup) => { for (const listener of popup.chrome.commands.onCommand.listeners) listener('clip-page', { id: 7, windowId: 1 }) }
+
+test('a shortcut clip that starts waiting sets the alarm at once, even while its send never ends', async () => {
+  // The network stalls: the send never answers, and Chrome would stop the worker.
+  const popup = await loadExtension({ local: { ...sealing }, sync: { apiUrl: sync.apiUrl, workspaceId: encryptedId }, fetch: () => new Promise(() => {}) })
+  const { alarms } = popup.chrome
+  assert.equal(alarms.set.has('aurora-retry-expiry'), false)
+  shortcut(popup)
+  await until(() => popup.chrome.storage.local.data.clipperRetryCaptures?.length === 1)
+  await until(() => alarms.set.has('aurora-retry-expiry'), { timeoutMs: 2000 })
+})
+
+test('the worker sets the alarm again when it starts and a clip waits, without the popup asking', async () => {
+  const retries = await withRetries(60_000, 'capture_a')
+  // The popup's own expiry request is answered here, so only the worker's start can set the alarm.
+  const popup = await loadExtension({ local: { ...paired, ...retries }, sync, onMessage: async (message) => (message.type === 'AURORA_EXPIRE_RETRIES' ? { ok: true, dropped: 0 } : undefined) })
+  await until(() => popup.chrome.alarms.set.has('aurora-retry-expiry'), { timeoutMs: 2000 })
+})
+
+for (const event of ['onStartup', 'onInstalled']) {
+  test(`when the browser starts or the clipper is installed or updated (${event}), an expired clip is dropped`, async () => {
+    const retries = await withRetries(60_000, 'capture_a')
+    const popup = await loadExtension({ local: { ...paired, ...retries }, sync })
+    ageRetries(popup.chrome.storage.local.data, RETRY_MAX_AGE_MS + 1000)
+    for (const listener of popup.chrome.runtime[event].listeners) listener({ reason: 'update' })
+    await until(() => !('clipperRetryCaptures' in popup.chrome.storage.local.data))
+    assert.equal(popup.chrome.storage.local.data.clipperRetriesDropped, 1)
+  })
+}
+
+test('a clip drops an expired waiting clip before it starts', async () => {
+  const retries = await withRetries(60_000, 'capture_old')
+  const popup = await loadExtension({ local: { ...sealing, ...retries, clipperCredentials: sealing.clipperCredentials }, sync: { apiUrl: sync.apiUrl, workspaceId: encryptedId } })
+  ageRetries(popup.chrome.storage.local.data, RETRY_MAX_AGE_MS + 1000)
+  shortcut(popup)
+  await until(() => 'lastCapture' in popup.chrome.storage.session.data)
+  assert.equal(popup.chrome.storage.local.data.clipperRetriesDropped, 1)
+  assert.deepEqual(popup.chrome.storage.local.data.clipperRetryCaptures.map((item) => item.context.captureId).includes('capture_old'), false)
 })

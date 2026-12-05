@@ -2,7 +2,7 @@ import { DEFAULT_API_URL, listWorkspacesWithSession, normalizeApiUrl } from './a
 import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, retryPreparedCapture } from './capture.js'
 import { CLIP_PAGE_COMMAND, MENU_ITEMS, SUCCESS_BADGE_MS, badgeFor, requestFromMenu } from './menus.js'
 import { OAuthCancelledError, runOAuthSignIn } from './oauth.js'
-import { createClipperState } from './clipperState.js'
+import { RETRY_KEY, createClipperState } from './clipperState.js'
 
 // Every capture, from the popup, the right-click menu or the shortcut, runs
 // through clip() below and reports with report().
@@ -15,14 +15,32 @@ import { createClipperState } from './clipperState.js'
 const EXPIRY_ALARM = 'aurora-retry-expiry'
 const retryState = () => createClipperState({ storage: chrome.storage.local })
 
-async function scheduleExpiry() {
-  const waiting = (await retryState().getPreparedCaptures()).length
-  if (!waiting) {
-    await chrome.alarms.clear(EXPIRY_ALARM)
-    return
-  }
-  if (!(await chrome.alarms.get(EXPIRY_ALARM))) await chrome.alarms.create(EXPIRY_ALARM, { periodInMinutes: 60 })
+// Sets the alarm while a clip waits and clears it when none does. Runs one at
+// a time, after every change to the waiting retries (below), so the last run
+// always sees the list as it is now.
+let expirySchedule = Promise.resolve()
+function scheduleExpiry() {
+  const run = expirySchedule.then(async () => {
+    const waiting = (await retryState().getPreparedCaptures()).length
+    if (!waiting) {
+      await chrome.alarms.clear(EXPIRY_ALARM)
+      return
+    }
+    if (!(await chrome.alarms.get(EXPIRY_ALARM))) await chrome.alarms.create(EXPIRY_ALARM, { periodInMinutes: 60 })
+  })
+  expirySchedule = run.catch(() => {})
+  return run
 }
+
+// A clip that starts waiting has the alarm at once, before its send ends: a
+// send on a stalled network can outlast this worker, which Chrome stops.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && RETRY_KEY in changes) void scheduleExpiry().catch(() => {})
+})
+
+// Chrome can lose an alarm (for example when the extension is turned off and
+// on again), so each start of this worker sets it again if a clip waits.
+void scheduleExpiry().catch(() => {})
 
 async function expireRetries() {
   const dropped = await retryState().dropExpiredCaptures()
@@ -209,8 +227,6 @@ async function runAndReport(request) {
     response = errorResponse(error)
   }
   if (!response.pending) await report(response, response.tabId ?? request.tabId).catch(() => {})
-  // A clip that could not be sent now waits, so the expiry alarm must exist.
-  await scheduleExpiry().catch(() => {})
   return response
 }
 
@@ -265,21 +281,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .then((dropped) => sendResponse({ ok: true, dropped }), (error) => sendResponse(errorResponse(error)))
     return true
   }
-  // Clears only if the count of waiting clips is still the one the person
-  // confirmed; otherwise the popup gets the new count and asks again.
+  // Clears only if the clips waiting are still the ones the person was told
+  // about; otherwise the popup gets the clips waiting now and asks again.
   if (message?.type === 'AURORA_DISCONNECT' && fromPopup) {
-    retryState().disconnect({ expectedWaiting: message.expectedWaiting })
-      .then(async (result) => {
-        await scheduleExpiry().catch(() => {})
-        sendResponse({ ok: true, ...result })
-      }, (error) => sendResponse(errorResponse(error)))
+    retryState().disconnect({ expectedCaptureIds: message.expectedCaptureIds })
+      .then((result) => sendResponse({ ok: true, ...result }), (error) => sendResponse(errorResponse(error)))
     return true
   }
   if (message?.type === 'AURORA_RETRY_CAPTURE') {
     chrome.storage.local.get({ clipperCredentials: null })
       .then(({ clipperCredentials }) => retryPreparedCapture({ storage: chrome.storage.local, credentials: clipperCredentials }))
       .then((result) => sendResponse({ ok: true, captureId: result?.captureId ?? null }), (error) => sendResponse(errorResponse(error)))
-      .finally(() => scheduleExpiry().catch(() => {}))
     return true
   }
   return false
