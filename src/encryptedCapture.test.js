@@ -735,14 +735,16 @@ test('remembered tokens past 10 minutes are dropped when new ones are remembered
   assert.equal(rememberedClipperTokenCount(), 1, 'only the new one is left')
 })
 
+// AuroraCloud refusing the capture with a 403.
+const revoked = async (url) => {
+  if (url.endsWith('/captures')) return jsonResponse(403, { error: 'Clipper authorization was revoked.' })
+  throw new Error(`Unexpected fetch call to ${url}`)
+}
+
 test('a 403 ends the pairing but keeps the other workspaces\' authorizations (AUR-219)', async () => {
   const other = { ...authorizationWith(x25519Only(1)), workspaceId: 'wsother00000001' }
   const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_onews403'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)), wsother00000001: other } })
-  const fetchImpl = async (url) => {
-    if (url.endsWith('/captures')) return jsonResponse(403, { error: 'Clipper authorization was revoked.' })
-    throw new Error(`Unexpected fetch call to ${url}`)
-  }
-  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_onews403'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.status === 403)
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_onews403'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: revoked }), (error) => error.status === 403)
   assert.equal('clipperCredentials' in storage.data, false)
   assert.deepEqual(storage.data.clipperAuthorizations, { wsother00000001: other })
 })
@@ -752,11 +754,7 @@ test('the 403 cleanup forgets the replaced tokens it remembered (AUR-219)', asyn
   await createClipperApi({ apiUrl, credentials: holding('aur_clip_r_forget403'), fetchImpl: remembered.fetchImpl }).listClipperAuthorizations()
   assert.equal(rememberedClipperTokenCount(), 1)
   const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_gone403'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
-  const fetchImpl = async (url) => {
-    if (url.endsWith('/captures')) return jsonResponse(403, { error: 'Clipper authorization was revoked.' })
-    throw new Error(`Unexpected fetch call to ${url}`)
-  }
-  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_gone403'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.status === 403)
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_gone403'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: revoked }), (error) => error.status === 403)
   assert.equal('clipperCredentials' in storage.data, false)
   assert.equal(rememberedClipperTokenCount(), 0)
 })
@@ -782,11 +780,7 @@ test('after the 403 cleanup, a refresh still out for that pairing puts no tokens
   const out = createClipperApi({ apiUrl, credentials: holding('aur_clip_r_ended0'), fetchImpl: slowRefresh }).listClipperAuthorizations().then(() => null, (error) => error)
   await refreshAsked
   const storage = memoryStorage({ clipperCredentials: holding('aur_clip_r_ended0'), clipperAuthorizations: { [workspaceId]: authorizationWith(x25519Only(1)) } })
-  const fetchImpl = async (url) => {
-    if (url.endsWith('/captures')) return jsonResponse(403, { error: 'Clipper authorization was revoked.' })
-    throw new Error(`Unexpected fetch call to ${url}`)
-  }
-  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_ended0'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl }), (error) => error.status === 403)
+  await assert.rejects(encryptedCapture({ storage, apiUrl, credentials: holding('aur_clip_r_ended0'), authorization: authorizationWith(x25519Only(1)), workspaceId, mode: 'page', page, fetchImpl: revoked }), (error) => error.status === 403)
   assert.equal('clipperCredentials' in storage.data, false)
   answer()
   const refused = await out
@@ -901,11 +895,6 @@ function otherClipRefreshing(storage, refreshToken, next) {
   }
   const outcome = createClipperApi({ apiUrl, credentials: holding(refreshToken), fetchImpl: slowRefresh, onCredentials: (saved) => storage.set({ clipperCredentials: saved }) }).listClipperAuthorizations().then(() => 'used', (error) => error)
   return { answer, refreshAsked, outcome }
-}
-
-const revoked = async (url) => {
-  if (url.endsWith('/captures')) return jsonResponse(403, { error: 'Clipper authorization was revoked.' })
-  throw new Error(`Unexpected fetch call to ${url}`)
 }
 
 test('a refresh of a refused pairing answered while the cleanup removes it is not written back (AUR-219)', async () => {
