@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
 import { RETRY_MAX_AGE_MS, createClipperState } from './clipperState.js'
-import { loadExtension, settle, until } from './popupHarness.js'
+import { jsonResponse, loadExtension, settle, until } from './popupHarness.js'
 
 // The popup and the worker together: expired retries are said once, and
 // Disconnect asks first, then clears the retries and their key (AUR-218).
@@ -198,7 +198,7 @@ test('a script in a page tab cannot ask the worker to disconnect or expire', asy
 // A paired encrypted workspace a shortcut clip can seal to.
 const encryptedId = 'wsencrypted0001'
 const sealing = {
-  clipperCredentials: { clientId: vector.context.clientId, accessToken: 'aur_clip_a_test', refreshToken: 'aur_clip_r_test' },
+  clipperCredentials: { clientId: vector.context.clientId, accessToken: 'aur_clip_a_test', refreshToken: 'aur_clip_r_test', pairingId: 'pairing-test-0001' },
   clipperAuthorizations: { [encryptedId]: { workspaceId: encryptedId, captureKey: { generation: 1, envelopeVersion: 1, publicKey: vector.recipient.publicKey }, limits: {} } },
 }
 const shortcut = (popup) => { for (const listener of popup.chrome.commands.onCommand.listeners) listener('clip-page', { id: 7, windowId: 1 }) }
@@ -255,7 +255,7 @@ test('the expiry notice shows again if the popup could not say it; once said, it
 
 test('Retry pending capture for a clip that expired while it was being sent says it once, through the notice', async () => {
   const retries = await withRetries(60_000, 'capture_a')
-  const popup = await loadExtension({ local: { ...paired, ...retries }, sync, onMessage: async (message) => (message.type === 'AURORA_RETRY_CAPTURE' ? { ok: false, error: "This clip waited more than 7 days, so it was removed from this browser and not sent.", code: 'CLIPPER_RETRY_GONE' } : undefined) })
+  const popup = await loadExtension({ local: { ...paired, ...retries }, sync, onMessage: async (message) => (message.type === 'AURORA_RETRY_CAPTURE' ? { ok: false, error: "This clip waited more than 7 days, so it was removed from this browser and not sent.", code: 'CLIPPER_RETRY_EXPIRED' } : undefined) })
   // What the worker did meanwhile: the clip crossed the limit mid-send and was dropped and counted.
   const local = popup.chrome.storage.local.data
   delete local.clipperRetryCaptures
@@ -322,3 +322,44 @@ test('a clip that expires after an earlier notice was said is said on its own, o
   const third = await loadExtension({ local: second.chrome.storage.local.data, sync })
   assert.equal(third.visible('retryNotice'), false)
 })
+
+test('Retry for a clip sent another way says so even when another clip expired at the same moment', async () => {
+  const retries = await withRetries(60_000, 'capture_a')
+  const popup = await loadExtension({ local: { ...paired, ...retries }, sync, onMessage: async (message) => (message.type === 'AURORA_RETRY_CAPTURE' ? { ok: false, error: 'This clip is no longer waiting to be sent.', code: 'CLIPPER_RETRY_GONE' } : undefined) })
+  // Meanwhile another waiting clip expired and was counted.
+  popup.chrome.storage.local.data.clipperRetriesDropped = { total: 1, shown: 0 }
+  await popup.element('retryCapture').click()
+  assert.equal(popup.visible('retryNotice'), true)
+  assert.equal(popup.statusText(), 'This clip is no longer waiting to be sent.')
+})
+
+// AuroraCloud takes encrypted clips while `net.online`; otherwise the network fails.
+function capturesWhile(net) {
+  return async (url, init = {}) => {
+    if (url === `${sync.apiUrl}/api/clipper/workspaces/${encryptedId}/captures` && init.method === 'POST' && net.online) {
+      const { captureId } = JSON.parse(init.body)
+      net.sent.push(captureId)
+      return jsonResponse(201, { captureId })
+    }
+    throw new TypeError('Failed to fetch')
+  }
+}
+
+const { pairingId: _pairingId, ...releasedBuildCredentials } = sealing.clipperCredentials
+for (const [made, clipperCredentials] of [['by this build', sealing.clipperCredentials], ['by a released build (no pairing ID)', releasedBuildCredentials]]) {
+  test(`a pairing made ${made} keeps a clip that could not be sent, and Retry in the popup sends it`, async () => {
+    const net = { online: false, sent: [] }
+    const worker = await loadExtension({ local: { ...sealing, clipperCredentials }, sync: { apiUrl: sync.apiUrl, workspaceId: encryptedId }, fetch: capturesWhile(net) })
+    shortcut(worker)
+    await until(() => 'lastCapture' in worker.chrome.storage.session.data)
+    assert.equal(worker.chrome.storage.local.data.clipperRetryCaptures?.length, 1, 'the clip waits')
+
+    net.online = true
+    const popup = await loadExtension({ local: worker.chrome.storage.local.data, sync: { apiUrl: sync.apiUrl, workspaceId: encryptedId }, fetch: capturesWhile(net) })
+    assert.equal(popup.visible('retryCapture'), true)
+    await popup.element('retryCapture').click()
+    assert.equal(net.sent.length, 1, 'sent once')
+    assert.equal('clipperRetryCaptures' in popup.chrome.storage.local.data, false)
+    assert.deepEqual(popup.chrome.storage.local.data.clipperCredentials, clipperCredentials)
+  })
+}

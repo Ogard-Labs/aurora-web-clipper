@@ -657,7 +657,7 @@ test('a retry that passes the time limit while it is being retried is dropped an
   let reads = 0
   const now = () => (reads++ === 0 ? savedAt : savedAt + RETRY_MAX_AGE_MS)
   const api = stubClipperApi({ submits: ['stored'], currentKey: x25519Only(3) })
-  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, now }), /waited more than 7 days, so it was removed from this browser and not sent/)
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, now }), (error) => error.code === 'CLIPPER_RETRY_EXPIRED' && /waited more than 7 days, so it was removed from this browser and not sent/.test(error.message))
   assert.deepEqual(api.captures, [])
   assert.equal('clipperRetryCaptures' in storage.data, false)
   assert.equal('clipperRetryPayloadKey' in storage.data, false)
@@ -726,7 +726,7 @@ test('a retry that passes the time limit while it is sealed again after a rotati
   let reads = 0
   const now = () => (reads++ < 2 ? savedAt : savedAt + RETRY_MAX_AGE_MS)
   const api = stubClipperApi({ submits: ['rotated', 'stored'], currentKey: x25519Only(4) })
-  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, now }), /waited more than 7 days, so it was removed from this browser and not sent/)
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, now }), (error) => error.code === 'CLIPPER_RETRY_EXPIRED' && /waited more than 7 days, so it was removed from this browser and not sent/.test(error.message))
   assert.equal(api.captures.length, 1)
   assert.deepEqual(storage.data.clipperRetriesDropped, { total: 1, shown: 0 })
 })
@@ -739,7 +739,7 @@ test('a retry that passes the time limit while its upgrade to both keys is saved
   let reads = 0
   const now = () => (reads++ < 1 ? savedAt : savedAt + RETRY_MAX_AGE_MS)
   const api = stubClipperApi({ submits: ['stored'], currentKey: bothKeys(3) })
-  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, now }), /waited more than 7 days, so it was removed from this browser and not sent/)
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl, now }), (error) => error.code === 'CLIPPER_RETRY_EXPIRED' && /waited more than 7 days, so it was removed from this browser and not sent/.test(error.message))
   assert.deepEqual(api.captures, [])
 })
 
@@ -752,7 +752,7 @@ test('a retry saved under another client is not sent or sealed again with this p
   await storage.set({ clipperCredentials: credentials })
   await olderBuildRetry(storage, 3, 'capture00000072')
   const api = stubClipperApi({ submits: ['rotated'], currentKey: x25519Only(4) })
-  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), (error) => error.code === 'RETRY_OTHER_PAIRING')
+  await assert.rejects(retryPreparedCapture({ storage, credentials, fetchImpl: api.fetchImpl }), (error) => error.code === 'RETRY_OTHER_PAIRING' && error.message === "This clip was saved under an earlier pairing of this browser, so it can't be sent with this one. It is removed once it has waited 7 days, or when you disconnect.")
   assert.deepEqual(api.captures, [])
   assert.deepEqual((await state.getPreparedCaptures()).map((item) => item.context.captureId), ['capture00000072', 'capture00000071'])
 })

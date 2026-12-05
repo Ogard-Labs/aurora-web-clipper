@@ -1,6 +1,6 @@
 import { createRecordWithSession, listWorkspacesWithSession, requestWithSession } from './auth.js'
 import { ClipperApiError, createClipperApi } from './clipperApi.js'
-import { ClipperDisconnectedError, ClipperRetryGoneError, createClipperState } from './clipperState.js'
+import { ClipperDisconnectedError, ClipperRetryGoneError, RETRY_MAX_AGE_DAYS, createClipperState } from './clipperState.js'
 import { captureEnvelopeVersionFor, sealCapturePayload } from './captureEnvelope.js'
 import { htmlNodesToBlocks } from './tiptapHtml.js'
 
@@ -461,13 +461,14 @@ export async function retryPreparedCapture({ storage, credentials, fetchImpl = f
   const [prepared] = await state.getPreparedCaptures()
   if (!prepared) return null
   const { workspaceId, captureId } = prepared.context
+  // With no pairing stored, encrypted capture is off: nothing is sent or moved.
+  if (!credentials?.clientId) throw new ClipperDisconnectedError()
   // A clip saved under another client (another Aurora account paired this
   // browser since) can't be sent or sealed again with this pairing's tokens.
   // It moves behind the others and waits until it is cleared or expires.
-  if (!credentials?.clientId) throw new ClipperDisconnectedError()
   if (prepared.context.clientId !== credentials.clientId) {
     await state.deferPreparedCapture(captureId)
-    throw new CaptureBlockedError("This clip was saved under an earlier pairing of this browser, so it can't be sent with this one. It is removed 7 days after it was saved, or when you disconnect.", 'RETRY_OTHER_PAIRING')
+    throw new CaptureBlockedError(otherPairingMessage(), 'RETRY_OTHER_PAIRING')
   }
   const { api } = scopedApi({ storage, apiUrl: prepared.context.apiUrl, credentials, workspaceId, fetchImpl })
   // Each send first checks, in the queue, that the pairing is still stored and
@@ -564,4 +565,8 @@ export async function findExistingClip({ apiUrl, session, workspaceId, url, inde
     throw error
   }
   return { objectId, index: fresh }
+}
+
+export function otherPairingMessage(days = RETRY_MAX_AGE_DAYS) {
+  return `This clip was saved under an earlier pairing of this browser, so it can't be sent with this one. It is removed once it has waited ${days} days, or when you disconnect.`
 }

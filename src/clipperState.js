@@ -1,4 +1,3 @@
-
 const CREDENTIALS_KEY = 'clipperCredentials'
 const AUTHORIZATIONS_KEY = 'clipperAuthorizations'
 const SETTINGS_KEY = 'clipperSettings'
@@ -45,7 +44,7 @@ export class ClipperRetryGoneError extends Error {
       ? `This clip waited more than ${RETRY_MAX_AGE_DAYS} days, so it was removed from this browser and not sent.`
       : 'This clip is no longer waiting to be sent.')
     this.name = 'ClipperRetryGoneError'
-    this.code = 'CLIPPER_RETRY_GONE'
+    this.code = expired ? 'CLIPPER_RETRY_EXPIRED' : 'CLIPPER_RETRY_GONE'
   }
 }
 

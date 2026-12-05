@@ -428,3 +428,23 @@ test('a clip from before the same person paired again saves, refreshes and clean
   assert.equal('clipperRetryCaptures' in storage.data, false)
   assert.equal('clipperRetryPayloadKey' in storage.data, false)
 })
+
+test('a late acknowledgement of an older count does not bring back what was said since (AUR-218)', async () => {
+  const storage = memoryStorage()
+  const { time, now } = clock()
+  const state = createClipperState({ storage, now })
+  await saveRetry(state, 'capture_a')
+  await saveRetry(state, 'capture_b')
+  time.at = start + RETRY_MAX_AGE_MS - 1
+  await saveRetry(state, 'capture_c')
+  time.at = start + RETRY_MAX_AGE_MS
+  await state.dropExpiredCaptures()
+  const older = await state.peekDroppedCount()
+  time.at = start + 2 * RETRY_MAX_AGE_MS
+  await state.dropExpiredCaptures()
+  const newer = await state.peekDroppedCount()
+  assert.deepEqual([older.through, newer.through], [2, 3])
+  await state.acknowledgeDroppedCount(newer.through)
+  await state.acknowledgeDroppedCount(older.through)
+  assert.equal((await state.peekDroppedCount()).count, 0)
+})

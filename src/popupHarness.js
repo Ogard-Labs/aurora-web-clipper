@@ -154,8 +154,9 @@ export const TEST_PAGE = { title: 'Example page', url: 'https://example.com/arti
 // `fetch` answers the worker's and the popup's requests to AuroraCloud (none by
 // default). `onMessage(message)` may answer a popup message before the worker
 // does; `worker: false` leaves the popup with no worker, as one from before
-// the popup that doesn't know its messages.
-export async function loadExtension({ local = {}, sync = {}, session = {}, fetch = null, onMessage = async () => undefined, worker = true } = {}) {
+// the popup that doesn't know its messages. `beforePopup(chrome)` runs after
+// the worker loads and before the popup does.
+export async function loadExtension({ local = {}, sync = {}, session = {}, fetch = null, onMessage = async () => undefined, worker = true, beforePopup = null } = {}) {
   const elements = new Map()
   const element = (id) => {
     if (!elements.has(id)) {
@@ -239,6 +240,7 @@ export async function loadExtension({ local = {}, sync = {}, session = {}, fetch
   }
   loads += 1
   if (worker) await import(`./background.js?load=${loads}`)
+  await beforePopup?.(chrome)
   await import(`./popup.js?load=${loads}`)
   await settle()
   return {
