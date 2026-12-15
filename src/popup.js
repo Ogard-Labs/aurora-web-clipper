@@ -115,7 +115,10 @@ async function showLastCapture() {
   const { lastCapture } = await chrome.storage.session.get({ lastCapture: null }); await chrome.storage.session.remove('lastCapture')
   try { const tab = await activeTabId(); if (tab) await chrome.action.setBadgeText({ tabId: tab, text: '' }) } catch { /* no tab */ }
   const last = freshLastCapture(lastCapture); if (!last || busy) return
-  if (last.ok) showSaved(last.notice ? `${last.message} ${last.notice}` : last.message, last.objectId, last.apiUrl); else if (capturePairingRefused(last)) { await reloadCaptureState(); if (busy) return; render(); showPairingEnded(last, last.message) } else setStatus(last.message, 'error')
+  if (last.ok) showSaved(last.notice ? `${last.message} ${last.notice}` : last.message, last.objectId, last.apiUrl)
+  else if (capturePairingRefused(last)) { await reloadCaptureState(); if (busy) return; render(); showPairingEnded(last, last.message) }
+  else if (sessionElsewhere && isSessionElsewhereResult(last)) showSessionElsewhere('error')
+  else setStatus(last.message, 'error')
 }
 async function activeTabId() { const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); return tab?.id ?? null }
 
@@ -190,7 +193,13 @@ async function clearSession() { forgetSession(); sessionElsewhere = false; pendi
 // its own way out here, as Sign out is for a sign-in in use.
 // It removes only a sign-in that is still for another address, never one made
 // since for the address shown.
-function showSessionElsewhere() { setStatus(sessionElsewhereMessage(form.apiUrl.value)); setStatusAction('Remove earlier sign-in', async () => { if (takeSession((await chrome.storage.local.get({ session: null })).session)) { setStatus(''); render(); return } await clearSession(); setStatus('The earlier sign-in was removed from this browser.', 'success') }) }
+function isSessionElsewhereResult(result) {
+  if (result?.code === 'SESSION_ELSEWHERE') return true
+  if (result?.code != null || result?.status != null || result?.credential != null) return false
+  const text = result?.message ?? result?.error
+  return text === sessionElsewhereMessage(form.apiUrl.value) || (typeof result?.apiUrl === 'string' && result.apiUrl.trim() !== '' && text === sessionElsewhereMessage(result.apiUrl))
+}
+function showSessionElsewhere(kind = 'info') { setStatus(sessionElsewhereMessage(form.apiUrl.value), kind); setStatusAction('Remove earlier sign-in', async () => { if (takeSession((await chrome.storage.local.get({ session: null })).session)) { setStatus(''); render(); return } await clearSession(); setStatus('The earlier sign-in was removed from this browser.', 'success') }) }
 
 async function handleSignIn() {
   try { setBusy(true); setBusyStatus('Signing in...'); const settings = await readSettings(); const email = form.email.value.trim(); const password = form.password.value; if (!email || !password) throw new Error('Email and password are required.'); const result = await signIn({ apiUrl: settings.apiUrl, email, password }); form.password.value = ''; if (result.status === 'mfa_required') { pendingMfa = { ...result.challenge, apiUrl: settings.apiUrl }; render(); form.mfaCode.focus(); return } await saveSession(result.session); setStatus('Signed in to Aurora.', 'success') } catch (error) { setStatus(error.message || String(error), 'error') } finally { setBusy(false) }
@@ -355,7 +364,7 @@ async function clip(mode) {
     // credential the refused request was made with, and has signed out if the
     // refused session was still the one stored (background.js).
     if (capturePairingRefused(response)) { showPairingEnded(response, response.error); return }
-    if (!response?.ok) { if (accountSessionRefused(response) && !currentSession) forgetSession(); throw new Error(response?.error || 'Capture failed.') }
+    if (!response?.ok) { if (accountSessionRefused(response) && !currentSession) forgetSession(); if (sessionElsewhere && isSessionElsewhereResult(response)) { forgetSession(); showSessionElsewhere('error'); return } throw new Error(response?.error || 'Capture failed.') }
     form.note.value = ''; form.tags.value = ''; if (response.path === 'quick') duplicateId = response.objectId
     const message = response.path === 'encrypted' ? encryptedCaptureSuccessMessage() : 'Saved to Aurora Inbox.'
     showSaved(response.notice ? `${message} ${response.notice}` : message, response.objectId)
