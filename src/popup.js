@@ -193,7 +193,12 @@ async function clearSession() { forgetSession(); sessionElsewhere = false; pendi
 // its own way out here, as Sign out is for a sign-in in use.
 // It removes only a sign-in that is still for another address, never one made
 // since for the address shown.
-function isSessionElsewhereResult(result) { return result?.code === 'SESSION_ELSEWHERE' || (result?.code == null && (result?.message ?? result?.error) === sessionElsewhereMessage(form.apiUrl.value)) }
+function isSessionElsewhereResult(result) {
+  if (result?.code === 'SESSION_ELSEWHERE') return true
+  if (result?.code != null || result?.status != null || result?.credential != null) return false
+  const text = result?.message ?? result?.error
+  return text === sessionElsewhereMessage(form.apiUrl.value) || (typeof result?.apiUrl === 'string' && result.apiUrl.trim() !== '' && text === sessionElsewhereMessage(result.apiUrl))
+}
 function showSessionElsewhere(kind = 'info') { setStatus(sessionElsewhereMessage(form.apiUrl.value), kind); setStatusAction('Remove earlier sign-in', async () => { if (takeSession((await chrome.storage.local.get({ session: null })).session)) { setStatus(''); render(); return } await clearSession(); setStatus('The earlier sign-in was removed from this browser.', 'success') }) }
 
 async function handleSignIn() {

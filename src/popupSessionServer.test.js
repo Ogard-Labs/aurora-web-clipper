@@ -228,6 +228,52 @@ test('opening the popup back at the issuer after an earlier-address shortcut cli
   assert.deepEqual(popup.chrome.storage.local.data.session, session)
 })
 
+test('opening the popup at a third non-issuer address after a shortcut clip failed still offers Remove earlier sign-in for the current address (with or without lastCapture.code)', async () => {
+  const third = 'https://api-third.example'
+  for (const omitCode of [false, true]) {
+    const lastCapture = {
+      ok: false,
+      at: Date.now(),
+      message: sessionElsewhereMessage(other),
+      apiUrl: other,
+      status: null,
+      credential: null,
+      ...(omitCode ? {} : { code: 'SESSION_ELSEWHERE' }),
+    }
+    const popup = await loadExtension({
+      local: { session },
+      sync: { apiUrl: third, workspaceId },
+      session: { lastCapture },
+      fetch: aurora({ refuseAt: third }),
+    })
+    assert.equal(popup.statusText(), sessionElsewhereMessage(third))
+    assert.equal(popup.element('status').dataset.kind, 'error')
+    assert.equal(popup.visible('statusAction'), true)
+    assert.equal(popup.element('statusAction').textContent, 'Remove earlier sign-in')
+  }
+})
+
+test('a server HTTP error whose body matches the session-elsewhere text does not falsely trigger the un-reloaded worker fallback', async () => {
+  const lastCapture = {
+    ok: false,
+    at: Date.now(),
+    message: sessionElsewhereMessage(other),
+    apiUrl: other,
+    status: 500,
+    credential: 'clipper',
+    code: null,
+  }
+  const popup = await loadExtension({
+    local: { session },
+    sync: { apiUrl: other, workspaceId },
+    session: { lastCapture },
+    fetch: aurora({ refuseAt: other }),
+  })
+  assert.equal(popup.statusText(), sessionElsewhereMessage(other))
+  assert.equal(popup.element('status').dataset.kind, 'error')
+  assert.equal(popup.visible('statusAction'), false)
+})
+
 test('Remove earlier sign-in never removes a sign-in made since for the address shown', async () => {
   const popup = await loadExtension({ local: { session }, sync: { apiUrl: other, workspaceId }, fetch: aurora() })
   assert.equal(popup.element('statusAction').textContent, 'Remove earlier sign-in')
