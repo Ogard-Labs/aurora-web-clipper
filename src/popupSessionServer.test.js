@@ -185,6 +185,49 @@ test('a sign-in stored for another address can be removed from the popup', async
   assert.deepEqual(bearers(popup), [])
 })
 
+test('opening the popup right after a shortcut clip failed for another address still offers Remove earlier sign-in', async () => {
+  const worker = await loadExtension({ local: { session }, sync: { apiUrl: other, workspaceId }, fetch: aurora({ refuseAt: other }) })
+  for (const listener of worker.chrome.commands.onCommand.listeners) listener('clip-page', { id: 7, windowId: 1 })
+  await until(() => 'lastCapture' in worker.chrome.storage.session.data)
+  assert.equal(worker.chrome.storage.session.data.lastCapture.code, 'SESSION_ELSEWHERE')
+  assert.equal(worker.chrome.storage.session.data.lastCapture.message, sessionElsewhereMessage(other))
+
+  const popup = await loadExtension({
+    local: worker.chrome.storage.local.data,
+    sync: { apiUrl: other, workspaceId },
+    session: worker.chrome.storage.session.data,
+    fetch: aurora({ refuseAt: other }),
+  })
+  assert.equal('lastCapture' in popup.chrome.storage.session.data, false, 'lastCapture is consumed on first open')
+  assert.equal(popup.statusText(), sessionElsewhereMessage(other))
+  assert.equal(popup.element('status').dataset.kind, 'error')
+  assert.equal(popup.visible('statusAction'), true)
+  assert.equal(popup.element('statusAction').textContent, 'Remove earlier sign-in')
+
+  await popup.element('statusAction').click()
+  assert.equal('session' in popup.chrome.storage.local.data, false)
+  assert.equal(popup.statusText(), 'The earlier sign-in was removed from this browser.')
+  assert.deepEqual(bearers(popup), [])
+})
+
+test('opening the popup back at the issuer after an earlier-address shortcut clip failed does not offer Remove earlier sign-in', async () => {
+  const worker = await loadExtension({ local: { session }, sync: { apiUrl: other, workspaceId }, fetch: aurora({ refuseAt: other }) })
+  for (const listener of worker.chrome.commands.onCommand.listeners) listener('clip-page', { id: 7, windowId: 1 })
+  await until(() => 'lastCapture' in worker.chrome.storage.session.data)
+
+  const popup = await loadExtension({
+    local: worker.chrome.storage.local.data,
+    sync: { apiUrl: issuer, workspaceId },
+    session: worker.chrome.storage.session.data,
+    fetch: aurora({ refuseAt: other }),
+  })
+  assert.equal(popup.statusText(), sessionElsewhereMessage(other))
+  assert.equal(popup.element('status').dataset.kind, 'error')
+  assert.equal(popup.visible('statusAction'), false)
+  assert.equal(popup.visible('accountBar'), true)
+  assert.deepEqual(popup.chrome.storage.local.data.session, session)
+})
+
 test('Remove earlier sign-in never removes a sign-in made since for the address shown', async () => {
   const popup = await loadExtension({ local: { session }, sync: { apiUrl: other, workspaceId }, fetch: aurora() })
   assert.equal(popup.element('statusAction').textContent, 'Remove earlier sign-in')

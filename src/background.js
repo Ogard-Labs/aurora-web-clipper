@@ -1,4 +1,4 @@
-import { DEFAULT_API_URL, listWorkspacesWithSession, normalizeApiUrl, sessionElsewhereMessage, sessionServes } from './auth.js'
+import { DEFAULT_API_URL, SessionElsewhereError, listWorkspacesWithSession, normalizeApiUrl, sessionServes } from './auth.js'
 import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, endRefusedPairing, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, retryPreparedCapture } from './capture.js'
 import { CLIP_PAGE_COMMAND, MENU_ITEMS, SUCCESS_BADGE_MS, badgeFor, requestFromMenu } from './menus.js'
 import { OAuthCancelledError, runOAuthSignIn } from './oauth.js'
@@ -229,7 +229,11 @@ async function clip(request) {
   await expireRetries().catch(() => {})
   const context = await loadContext()
   if (!context.workspaceId) throw new Error('Choose a workspace in the clipper first.')
-  if (!context.authorization && !context.session) throw new Error(context.credentials ? 'Clipper authorization is stale. Pair this browser again in Aurora.' : context.sessionElsewhere ? sessionElsewhereMessage(context.apiUrl) : 'Sign in to the clipper first.')
+  if (!context.authorization && !context.session) {
+    if (context.credentials) throw new Error('Clipper authorization is stale. Pair this browser again in Aurora.')
+    if (context.sessionElsewhere) throw new SessionElsewhereError(context.apiUrl)
+    throw new Error('Sign in to the clipper first.')
+  }
   const tab = typeof request.tabId === 'number' ? await chrome.tabs.get(request.tabId) : await activeTab()
   const frameId = request.frameId ?? 0
   const imageMode = request.mode === 'screenshot' || request.mode === 'image'
@@ -272,7 +276,7 @@ async function finishCrop(message, sender) {
   try {
     const context = await loadContext()
     if (context.workspaceId !== cropJob.workspaceId) throw new Error('The workspace changed during the screenshot. Try again.')
-    if (!context.authorization && !context.session && context.sessionElsewhere) throw new Error(sessionElsewhereMessage(context.apiUrl))
+    if (!context.authorization && !context.session && context.sessionElsewhere) throw new SessionElsewhereError(context.apiUrl)
     if (context.authorization || !context.session) throw new CaptureBlockedError("Screenshots aren't available for encrypted workspaces yet.", 'IMAGE_ENCRYPTED')
     const image = await cropImage(await screenshotBlob(cropJob.windowId), message.box, message.devicePixelRatio)
     const page = await readTab(cropJob.tabId, 0)
@@ -286,7 +290,7 @@ async function finishCrop(message, sender) {
 async function report(result, tabId) {
   const { apiUrl } = await chrome.storage.sync.get({ apiUrl: DEFAULT_API_URL })
   const message = result.ok ? (result.path === 'encrypted' ? 'Encrypted clip queued. It will appear after Aurora unlocks this workspace.' : 'Saved to Aurora Inbox.') : result.error
-  await chrome.storage.session.set({ lastCapture: { ok: result.ok, message, notice: result.notice ?? null, objectId: result.objectId ?? null, apiUrl: normalizeApiUrl(apiUrl), status: result.status ?? null, credential: result.credential ?? null, waitingCaptureId: result.waitingCaptureId ?? null, pairedAgain: result.pairedAgain === true, at: Date.now() } })
+  await chrome.storage.session.set({ lastCapture: { ok: result.ok, message, notice: result.notice ?? null, objectId: result.objectId ?? null, apiUrl: normalizeApiUrl(apiUrl), code: result.code ?? null, status: result.status ?? null, credential: result.credential ?? null, waitingCaptureId: result.waitingCaptureId ?? null, pairedAgain: result.pairedAgain === true, at: Date.now() } })
   if (typeof tabId !== 'number') return
   const badge = badgeFor(result)
   await chrome.action.setBadgeBackgroundColor({ tabId, color: badge.color })
