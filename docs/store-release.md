@@ -58,8 +58,23 @@ in staging/production before announcing the store listing.
 
 ### 3. Configure Google Cloud Workload Identity Federation (OIDC)
 
-No long-lived service account key is needed. Chrome Web Store API v2 accepts a
-Google Cloud service account linked directly in the developer dashboard.
+Chrome Web Store API v2 accepts a Google Cloud service account linked in the
+developer dashboard. GitHub issues a short-lived identity for each job.
+
+This repository uses GitHub's [immutable OIDC subject](https://docs.github.com/en/actions/reference/security/oidc).
+Before configuring a new publisher, verify both numeric IDs and the subject mode.
+
+```bash
+gh api repos/Ogard-Labs/aurora-web-clipper --jq '[.owner.login, .owner.id, .name, .id]'
+gh api repos/Ogard-Labs/aurora-web-clipper/actions/oidc/customization/sub \
+  --jq '{use_default, use_immutable_subject}'
+```
+
+The commands below assume owner ID `313358242`, repository ID `1299436012`
+and both flags set to `true`. Stop if those values differ. Check the repository
+identity and subject format before granting access. The provider checks the
+repository name and environment. The service account binding must match the
+full subject including both IDs. A name-only binding fails at token issuance.
 
 ```bash
 export PROJECT_ID="<your-gcp-project-id>"
@@ -89,10 +104,11 @@ gcloud iam workload-identity-pools providers create-oidc "$PROVIDER_ID" \
   --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.environment=assertion.environment" \
   --attribute-condition="assertion.repository == 'Ogard-Labs/aurora-web-clipper' && assertion.environment == 'chrome-web-store'"
 
-# GitHub emits sub=repo:<owner>/<repo>:environment:<env> for environment jobs.
+# Use the exact subject of jobs in the protected chrome-web-store environment.
+SUBJECT="repo:Ogard-Labs@313358242/aurora-web-clipper@1299436012:environment:chrome-web-store"
 gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
   --role="roles/iam.workloadIdentityUser" \
-  --member="principal://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL_ID}/subject/repo:Ogard-Labs/aurora-web-clipper:environment:chrome-web-store"
+  --member="principal://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL_ID}/subject/${SUBJECT}"
 
 echo "CWS_WIF_PROVIDER=projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL_ID}/providers/${PROVIDER_ID}"
 echo "CWS_SERVICE_ACCOUNT=${SA_EMAIL}"
@@ -100,6 +116,10 @@ echo "CWS_SERVICE_ACCOUNT=${SA_EMAIL}"
 
 Then open **Chrome Web Store Developer Dashboard → Account → Service account**
 and link `SA_EMAIL` (one service account is allowed per publisher account).
+Allow time for [IAM propagation](https://cloud.google.com/iam/docs/access-change-propagation)
+before running the read-only status check below. If token issuance is denied,
+compare the service account's workload identity binding with the subject above.
+Keep the repository and environment restrictions in place.
 
 ### 4. Configure the GitHub `chrome-web-store` environment
 
