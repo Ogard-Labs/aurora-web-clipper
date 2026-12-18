@@ -4,6 +4,25 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to package or publish (vX.Y.Z; empty = current tag ref)
+        required: false
+        default: ""
+      publish_type:
+        description: Chrome Web Store publish mode after review
+        required: false
+        type: choice
+        options:
+          - DEFAULT_PUBLISH
+          - STAGED_PUBLISH
+        default: DEFAULT_PUBLISH
+      upload_only:
+        description: Upload to Chrome Web Store without submitting for review
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -14,11 +33,15 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       asset_name: ${{ steps.package.outputs.asset_name }}
+      store_asset_name: ${{ steps.package.outputs.store_asset_name }}
+      store_asset_sha256: ${{ steps.package.outputs.store_asset_sha256 }}
+      tag_name: ${{ steps.package.outputs.tag_name }}
       version: ${{ steps.package.outputs.version }}
     steps:
-      - name: Check out repository
+      - name: Check out release tag
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -33,26 +56,168 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Check and package the tagged release
         id: package
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          set -euo pipefail
           PACKAGE_VERSION="$(node --input-type=module --eval "import pkg from './package.json' with { type: 'json' }; process.stdout.write(pkg.version)")"
-          if [ "$GITHUB_REF_NAME" != "v${PACKAGE_VERSION}" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match package version v${PACKAGE_VERSION}." >&2
+          if [ "$REQUESTED_TAG" != "v${PACKAGE_VERSION}" ]; then
+            echo "Tag $REQUESTED_TAG does not match package version v${PACKAGE_VERSION}." >&2
             exit 1
           fi
           ASSET_NAME="auroradocs-web-clipper-${PACKAGE_VERSION}.zip"
+          STORE_ASSET_NAME="auroradocs-web-clipper-${PACKAGE_VERSION}-chrome-web-store.zip"
           ASSET_PATH="dist/${ASSET_NAME}"
+          STORE_ASSET_PATH="dist/${STORE_ASSET_NAME}"
           pnpm check
+          pnpm package:store
           test -f "$ASSET_PATH"
-          printf 'asset_name=%s\nversion=%s\n' "$ASSET_NAME" "$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
-      - name: Create GitHub release
+          test -f "$STORE_ASSET_PATH"
+          unzip -p "$STORE_ASSET_PATH" manifest.json | node --input-type=module --eval "
+            import { readFileSync } from 'node:fs'
+            const manifest = JSON.parse(readFileSync(0, 'utf8'))
+            if ('key' in manifest) throw new Error('Store ZIP manifest.json must not include key')
+            if (manifest.version !== process.argv[1]) throw new Error('Store ZIP manifest.json version mismatch')
+          " "$PACKAGE_VERSION"
+          STORE_SHA256="$(sha256sum "$STORE_ASSET_PATH" | awk '{print $1}')"
+          {
+            printf 'asset_name=%s\n' "$ASSET_NAME"
+            printf 'store_asset_name=%s\n' "$STORE_ASSET_NAME"
+            printf 'store_asset_sha256=%s\n' "$STORE_SHA256"
+            printf 'tag_name=%s\n' "$REQUESTED_TAG"
+            printf 'version=%s\n' "$PACKAGE_VERSION"
+          } >> "$GITHUB_OUTPUT"
+      - name: Create or complete GitHub release
         env:
-          ASSET_PATH: dist/${{ steps.package.outputs.asset_name }}
+          ASSET_NAME: ${{ steps.package.outputs.asset_name }}
+          STORE_ASSET_NAME: ${{ steps.package.outputs.store_asset_name }}
+          TAG_NAME: ${{ steps.package.outputs.tag_name }}
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "$ASSET_PATH" --generate-notes
+        run: |
+          set -euo pipefail
+          ASSET_PATH="dist/${ASSET_NAME}"
+          STORE_ASSET_PATH="dist/${STORE_ASSET_NAME}"
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            EXISTING="$(gh release view "$TAG_NAME" --json assets --jq '.assets[].name')"
+            if ! printf '%s\n' "$EXISTING" | grep -Fxq "$STORE_ASSET_NAME"; then
+              gh release upload "$TAG_NAME" "$STORE_ASSET_PATH"
+            fi
+          else
+            gh release create "$TAG_NAME" "$ASSET_PATH" "$STORE_ASSET_PATH" --generate-notes
+          fi
 
+  publish-chrome-web-store:
+    name: publish chrome web store
+    needs: release
+    runs-on: ubuntu-latest
+    environment:
+      name: chrome-web-store
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check Chrome Web Store rollout flag
+        id: gate
+        env:
+          CWS_ENABLED: ${{ vars.CWS_ENABLED }}
+        run: |
+          set -euo pipefail
+          if [ "$CWS_ENABLED" != "true" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Chrome Web Store publishing is skipped because \`vars.CWS_ENABLED\` is not \`true\` in the \`chrome-web-store\` environment. See \`docs/store-release.md\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+      - name: Require Chrome Web Store configuration
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          CWS_WIF_PROVIDER: ${{ vars.CWS_WIF_PROVIDER }}
+          CWS_SERVICE_ACCOUNT: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+        run: |
+          set -euo pipefail
+          for name in CWS_WIF_PROVIDER CWS_SERVICE_ACCOUNT CWS_PUBLISHER_ID CWS_EXTENSION_ID; do
+            if [ -z "${!name}" ]; then
+              echo "Missing required chrome-web-store environment variable: $name" >&2
+              exit 1
+            fi
+          done
+      - name: Check out publisher script
+        if: steps.gate.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        if: steps.gate.outputs.enabled == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download and verify the release store ZIP
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_ASSET_NAME: ${{ needs.release.outputs.store_asset_name }}
+          STORE_ASSET_SHA256: ${{ needs.release.outputs.store_asset_sha256 }}
+          TAG_NAME: ${{ needs.release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          gh release download "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$STORE_ASSET_NAME" --dir release
+          printf '%s  release/%s\n' "$STORE_ASSET_SHA256" "$STORE_ASSET_NAME" | sha256sum --check
+      - name: Authenticate with Google Cloud (OIDC)
+        if: steps.gate.outputs.enabled == 'true'
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.CWS_WIF_PROVIDER }}
+          service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          create_credentials_file: false
+      - name: Upload and submit to Chrome Web Store (API v2)
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          CWS_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+          CWS_PUBLISH_TYPE: ${{ inputs.publish_type || 'DEFAULT_PUBLISH' }}
+          CWS_UPLOAD_ONLY: ${{ inputs.upload_only && 'true' || 'false' }}
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+          STORE_ASSET_NAME: ${{ needs.release.outputs.store_asset_name }}
+        run: |
+          set -euo pipefail
+          node scripts/publish-chrome-web-store.mjs "release/${STORE_ASSET_NAME}"
+
+  notify-mirror:
+    name: notify downloads mirror
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Trigger Ogard-Labs/auroradocs mirror workflow
+        env:
+          AURORA_DISPATCH_TOKEN: ${{ secrets.AURORA_DISPATCH_TOKEN }}
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AURORA_DISPATCH_TOKEN" ]; then
+            echo "Skipping immediate mirror dispatch (\`AURORA_DISPATCH_TOKEN\` is not set). \`Ogard-Labs/auroradocs\` mirrors the GitHub Release on its daily schedule." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          GH_TOKEN="$AURORA_DISPATCH_TOKEN" gh api repos/Ogard-Labs/auroradocs/dispatches \
+            -f event_type=public-integration-released \
+            -f "client_payload[clipper_version]=${RELEASE_VERSION}" \
+            -f "client_payload[only]=web-clipper"
+
+  # Legacy direct-SSH mirror. Superseded by `notify-mirror` ->
+  # `Ogard-Labs/auroradocs/.github/workflows/mirror-public-integrations.yml`,
+  # which uploads over Tailscale without a blocking self-review gate.
   mirror-downloads:
     name: mirror downloads
     needs: release
+    if: ${{ vars.LEGACY_SSH_MIRROR_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     environment:
       name: production
@@ -65,6 +230,7 @@ jobs:
       DEPLOY_USER: ${{ secrets.AURORA_DOWNLOADS_USER }}
       GH_TOKEN: ${{ github.token }}
       RELEASE_VERSION: ${{ needs.release.outputs.version }}
+      TAG_NAME: ${{ needs.release.outputs.tag_name }}
     steps:
       - name: Require dedicated production deploy configuration
         run: |
@@ -84,7 +250,7 @@ jobs:
       - name: Download the published GitHub release asset
         run: |
           mkdir release
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$ASSET_NAME" --dir release
+          gh release download "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$ASSET_NAME" --dir release
           test -f "release/$ASSET_NAME"
           ASSET_SHA256="$(sha256sum "release/$ASSET_NAME" | awk '{print $1}')"
           printf '%s  %s\n' "$ASSET_SHA256" "$ASSET_NAME" | sha256sum --check
@@ -109,7 +275,7 @@ jobs:
           SCP=(scp -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes)
           "${SSH[@]}" "$TARGET" "install -d -m 700 '$REMOTE_STAGE'"
           "${SCP[@]}" "release/$ASSET_NAME" release/latest.json "$TARGET:$REMOTE_STAGE/"
-          "${SSH[@]}" "$TARGET" bash -s -- "$REMOTE_STAGE" "$GITHUB_REF_NAME" "$ASSET_NAME" "$(cat "$ASSET_SHA256_FILE")" <<'REMOTE'
+          "${SSH[@]}" "$TARGET" bash -s -- "$REMOTE_STAGE" "$TAG_NAME" "$ASSET_NAME" "$(cat "$ASSET_SHA256_FILE")" <<'REMOTE'
           set -euo pipefail
           stage="$1"
           tag="$2"
@@ -147,5 +313,5 @@ jobs:
             throw new Error('Published manifest has an unexpected asset URL')
           }
           NODE
-          curl --fail --silent --show-error --location "https://downloads.aurora.ink/web-clipper/releases/${GITHUB_REF_NAME}/${ASSET_NAME}" --output published.zip
+          curl --fail --silent --show-error --location "https://downloads.aurora.ink/web-clipper/releases/${TAG_NAME}/${ASSET_NAME}" --output published.zip
           printf '%s  %s\n' "$(cat release/asset.sha256)" published.zip | sha256sum --check

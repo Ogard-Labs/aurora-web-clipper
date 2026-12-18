@@ -1,0 +1,162 @@
+# Chrome Web Store deployment & auto-update pipeline
+
+Browser auto-updates for Chromium browsers (Chrome, Edge, Brave, Arc, Vivaldi)
+require publishing the extension on the **Chrome Web Store**. Once a user
+installs it from the store, every approved update rolls out automatically.
+
+Tagging a release (`vX.Y.Z`) runs [`.github/workflows/release.yml`](../.github/workflows/release.yml):
+
+1. **`release`** — verifies `v<package.json version>` matches the tag, runs
+   `pnpm check` and `pnpm package:store`, confirms the store ZIP omits
+   `manifest.key`, and creates (or completes) the GitHub Release with both:
+   - `auroradocs-web-clipper-X.Y.Z.zip` (unpacked ZIP with fixed `key`)
+   - `auroradocs-web-clipper-X.Y.Z-chrome-web-store.zip` (store ZIP without `key`)
+2. **`publish-chrome-web-store`** — downloads the verified store ZIP from the
+   GitHub Release, exchanges a short-lived GitHub OIDC token for a Google Cloud
+   access token (no stored JSON keys), uploads via Chrome Web Store API v2,
+   polls `:fetchStatus` while `IN_PROGRESS`, and submits for publish via
+   [`scripts/publish-chrome-web-store.mjs`](../scripts/publish-chrome-web-store.mjs).
+   Skipped cleanly until `vars.CWS_ENABLED` is `true` in the `chrome-web-store`
+   environment.
+3. **`notify-mirror`** — sends `public-integration-released` to
+   `Ogard-Labs/auroradocs` when `AURORA_DISPATCH_TOKEN` is configured so
+   `downloads.aurora.ink/web-clipper/latest.json` updates immediately via
+   Aurora's Tailscale mirror workflow (otherwise its daily schedule picks it up).
+
+> The legacy `mirror-downloads` direct-SSH job is disabled by default unless the
+> repository variable `LEGACY_SSH_MIRROR_ENABLED` is set to `true`.
+
+## One-time setup
+
+### 1. Publish the initial listing manually
+
+Chrome Web Store API v2 cannot create a brand-new item; it only updates an
+existing one.
+
+1. Build the store ZIP on the release you want to publish (or download it from
+   the GitHub Release):
+   ```bash
+   pnpm package:store
+   # -> dist/auroradocs-web-clipper-<version>-chrome-web-store.zip
+   ```
+2. Open the Chrome Web Store Developer Dashboard and click **New item**.
+3. Upload `auroradocs-web-clipper-<version>-chrome-web-store.zip`.
+4. Copy the listing text, privacy-practice answers, and permission
+   justifications from [`store/listing.md`](../store/listing.md), upload the
+   `1280 × 800` screenshots from `store/screenshots/`, and upload
+   `icons/icon-128.png` (optional: add a `440 × 280` small promo tile).
+5. Note the **Extension ID** assigned by the store and your **Publisher ID**
+   (shown on the dashboard **Account** page).
+6. Submit the first version for review.
+
+### 2. Allowlist the store extension ID on AuroraCloud
+
+OAuth provider sign-in (Google, GitHub, Apple, Microsoft) only relays to IDs in
+`AURORA_AUTH_CLIPPER_EXTENSION_IDS` on the AuroraCloud API. Add the new store
+ID beside the unpacked ID `aknfkfnafcppbgknjbibgpcgfhlpgcme` (comma-separated)
+in staging/production before announcing the store listing.
+
+### 3. Configure Google Cloud Workload Identity Federation (OIDC)
+
+No long-lived service account key is needed. Chrome Web Store API v2 accepts a
+Google Cloud service account linked directly in the developer dashboard.
+
+```bash
+export PROJECT_ID="<your-gcp-project-id>"
+export PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+export SA_NAME="aurora-web-clipper-cws"
+export SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+export POOL_ID="github-actions"
+export PROVIDER_ID="ogard-labs"
+
+gcloud config set project "$PROJECT_ID"
+gcloud services enable chromewebstore.googleapis.com iamcredentials.googleapis.com
+
+# No broad project IAM roles are required for this service account.
+gcloud iam service-accounts create "$SA_NAME" \
+  --display-name="Aurora Web Clipper CWS publisher"
+
+# Create the pool/provider once if this project does not already have one.
+gcloud iam workload-identity-pools create "$POOL_ID" \
+  --location="global" \
+  --display-name="GitHub Actions"
+
+gcloud iam workload-identity-pools providers create-oidc "$PROVIDER_ID" \
+  --location="global" \
+  --workload-identity-pool="$POOL_ID" \
+  --display-name="Ogard Labs GitHub" \
+  --issuer-uri="https://token.actions.githubusercontent.com" \
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.environment=assertion.environment" \
+  --attribute-condition="assertion.repository == 'Ogard-Labs/aurora-web-clipper' && assertion.environment == 'chrome-web-store'"
+
+# GitHub emits sub=repo:<owner>/<repo>:environment:<env> for environment jobs.
+gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
+  --role="roles/iam.workloadIdentityUser" \
+  --member="principal://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL_ID}/subject/repo:Ogard-Labs/aurora-web-clipper:environment:chrome-web-store"
+
+echo "CWS_WIF_PROVIDER=projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL_ID}/providers/${PROVIDER_ID}"
+echo "CWS_SERVICE_ACCOUNT=${SA_EMAIL}"
+```
+
+Then open **Chrome Web Store Developer Dashboard → Account → Service account**
+and link `SA_EMAIL` (one service account is allowed per publisher account).
+
+### 4. Configure the GitHub `chrome-web-store` environment
+
+In `Ogard-Labs/aurora-web-clipper` → **Settings → Environments**, create an
+environment named `chrome-web-store`:
+
+- Leave required reviewers **off** (or do **not** enable `prevent_self_review`)
+  so tagging a release submits automatically without stalling.
+- Optional: restrict **Deployment branches and tags** to tag pattern `v*` (plus
+  `main` if you plan to trigger manual `workflow_dispatch` runs against older
+  tags).
+- Add these **environment variables** (none are secret keys):
+
+| Variable | Value |
+| --- | --- |
+| `CWS_ENABLED` | `true` |
+| `CWS_WIF_PROVIDER` | `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>` |
+| `CWS_SERVICE_ACCOUNT` | `aurora-web-clipper-cws@<project>.iam.gserviceaccount.com` |
+| `CWS_PUBLISHER_ID` | Publisher ID from the Chrome Web Store **Account** page |
+| `CWS_EXTENSION_ID` | 32-letter extension ID assigned by the store |
+
+### 5. Optional: trigger immediate mirror refresh
+
+To refresh `https://downloads.aurora.ink/web-clipper/latest.json` right after a
+tag push instead of waiting for the daily schedule in `Ogard-Labs/auroradocs`,
+create a fine-grained PAT with **Contents: Read and write** on
+`Ogard-Labs/auroradocs` (required by GitHub for `repository_dispatch`) and store
+it as the repository secret `AURORA_DISPATCH_TOKEN`.
+
+## Releasing a new version
+
+1. Bump `"version"` in both `package.json` and `manifest.json` (must match).
+2. Commit via PR to `main`.
+3. Tag and push `vX.Y.Z`:
+   ```bash
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+4. GitHub Actions validates, publishes the GitHub Release, uploads the store ZIP
+   to the Chrome Web Store, and submits it for review. Once Google approves the
+   submission, browsers auto-update.
+
+### Notes on permissions and dry runs
+
+- **Silent auto-updates:** `scripts/validate.mjs` enforces the allowlist of
+  permissions that do not trigger a Chrome install/upgrade warning, so users are
+  not disabled on update.
+- **Upload-only test / staged rollout:** Run the **Release** workflow manually
+  (`workflow_dispatch`) with an existing `tag` (e.g. `v0.5.0`), `upload_only: true`
+  to verify OIDC + upload without submitting for review, or
+  `publish_type: STAGED_PUBLISH` to hold rollout after Google approves review.
+
+## Optional future stores
+
+- **Microsoft Edge:** Edge users can already install and auto-update directly
+  from the Chrome Web Store. A dedicated Edge Add-ons listing can be added later
+  using the Microsoft Edge Add-ons REST API with the same store ZIP.
+- **Firefox:** Currently out of scope (MV3 background service worker and
+  `chrome.identity` relay need a Firefox pass); when added, `addons.mozilla.org`
+  (AMO) handles signing and browser auto-updates via `web-ext sign`.
