@@ -27,19 +27,23 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - name: Resolve release asset
+      - name: Resolve release assets
         id: package
         run: |
           PACKAGE_VERSION="$(node --input-type=module --eval "import pkg from './package.json' with { type: 'json' }; process.stdout.write(pkg.version)")"
           ASSET_NAME="auroradocs-web-clipper-${PACKAGE_VERSION}.zip"
+          STORE_ASSET_NAME="auroradocs-web-clipper-${PACKAGE_VERSION}-chrome-web-store.zip"
           printf 'asset_name=%s\n' "$ASSET_NAME" >> "$GITHUB_OUTPUT"
+          printf 'store_asset_name=%s\n' "$STORE_ASSET_NAME" >> "$GITHUB_OUTPUT"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Check and package
-        run: pnpm check
-      - name: Upload packaged extension
+        run: pnpm check && pnpm package:store
+      - name: Upload packaged extensions
         uses: actions/upload-artifact@v4
         with:
           name: auroradocs-web-clipper
-          path: dist/${{ steps.package.outputs.asset_name }}
+          path: |
+            dist/${{ steps.package.outputs.asset_name }}
+            dist/${{ steps.package.outputs.store_asset_name }}
           if-no-files-found: error
