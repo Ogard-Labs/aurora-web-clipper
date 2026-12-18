@@ -1,0 +1,36 @@
+/* Aurora design tokens (DESIGN.md in Ogard-Labs/auroradocs, packages/design-tokens).
+   Only the base values are copied; the derived roles use the same formulas. */
+:root {
+  color-scheme: light dark;
+  --ink-pole: #000000; --ink-blend: 22%; --wash-hover: 5.5%;
+  --content-bg: #faf9f7; --surface: #f0efec; --panel: #ffffff;
+  --border: rgba(0, 0, 0, 0.05); --border-strong: rgba(0, 0, 0, 0.11);
+  --text-1: #161513;
+  --accent: #0f766e; --accent-text: #ffffff;
+  --danger: #c0392b; --success: #2a7a40;
+  --radius-sm: 6px; --radius-md: 8px; --radius-lg: 12px; --radius-full: 9999px;
+  --text-xs: 11px; --text-sm: 12px; --text-ui: 13px; --text-lg: 16px;
+  --motion-fast: 120ms; --motion-base: 160ms; --motion-ease: cubic-bezier(0.2, 0, 0.2, 1);
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink-pole: #ffffff; --ink-blend: 25%; --wash-hover: 4%;
+    --content-bg: #191919; --surface: #252525; --panel: #222222;
+    --border: rgba(255, 255, 255, 0.045); --border-strong: rgba(255, 255, 255, 0.09);
+    --text-1: #dfddd0;
+    --accent: #38b494; --accent-text: #07120f;
+    --danger: #e05656; --success: #52c47a;
+  }
+}
+:root {
+  --text-2: color-mix(in oklab, var(--text-1) 72%, var(--content-bg));
+  --text-3: color-mix(in oklab, var(--text-1) 61%, var(--content-bg));
+  --accent-quiet: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 30%, transparent);
+  --accent-ink: color-mix(in srgb, var(--ink-pole) var(--ink-blend), var(--accent));
+  --hover-bg: color-mix(in srgb, var(--ink-pole) var(--wash-hover), transparent);
+  --focus-ring: color-mix(in srgb, var(--accent), var(--ink-pole) 15%);
+  --danger-ink: color-mix(in srgb, var(--ink-pole) var(--ink-blend), var(--danger));
+  --success-ink: color-mix(in srgb, var(--ink-pole) var(--ink-blend), var(--success));
+}

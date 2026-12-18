@@ -30,6 +30,7 @@ const packageFiles = [
   'src/popup.html',
   'src/popup.js',
   'src/popupState.js',
+  'src/theme.css',
   'src/tiptapHtml.js',
   'src/vendor/Readability.LICENSE.md',
   'src/vendor/Readability.js',
@@ -43,6 +44,10 @@ const packageFiles = [
   'src/vendor/noble/post-quantum/_crystals.js',
   'src/vendor/noble/post-quantum/ml-kem.js',
   'src/vendor/noble/post-quantum/utils.js',
+  'src/webConnect.js',
+  'src/webSignIn.js',
+  'src/welcome.html',
+  'src/welcome.js',
 ]
 
 const projectRoot = new URL('..', import.meta.url)

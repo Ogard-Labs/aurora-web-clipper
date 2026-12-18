@@ -23,6 +23,15 @@ response to a user-invoked clip action. The extension does not inspect other
 tabs in the background. Browser-protected pages may reject capture even when
 the active tab permission is granted.
 
+## Connecting from Aurora
+
+The hosted Aurora sites and web apps (`aurora.ink`, `auroradocs.eu` and the
+`app.` subdomains of those two domains) can ask whether the clipper is
+installed. The installation check does not disclose an account or workspace.
+Choosing **Continue with Aurora** opens Aurora for confirmation and creates a
+separate sign-in for the clipper. The web app keeps its own sign-in. Opening
+the welcome tab alone does not grant access or capture a page.
+
 ## Data stored in the browser
 
 - `chrome.storage.sync` stores the API URL and Workspace ID so those connection

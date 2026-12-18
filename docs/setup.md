@@ -7,8 +7,7 @@ one AuroraCloud-compatible workspace, and verifies a first capture.
 
 - a Chromium-based browser with Manifest V3 extension support
 - an AuroraCloud or compatible self-hosted workspace
-- the workspace API URL and Workspace ID
-- an Aurora email and password with access to the workspace
+- an Aurora account with access to the workspace
 
 Browser-only and Local folders workspaces are not supported because the
 extension sends clips to an AuroraCloud-compatible API.
@@ -29,17 +28,25 @@ Do not delete or move the extracted folder while the extension is installed.
 
 ## Connect Aurora
 
-1. Open the extension popup.
-2. Keep `https://api.aurora.ink`, or enter the API URL supplied by your
-   self-hosted administrator. Self-hosted APIs must use HTTPS; `http://localhost`
-   and `http://127.0.0.1` are allowed for local development.
-3. In Aurora, open **Settings → Workspace** and copy the value from
-   **Workspace ID**, then enter it in the popup. For a self-hosted workspace,
-   ask its administrator for both the API URL and Workspace ID.
-4. Enter your Aurora email and password, then select **Sign in securely**. Or
-   select **Continue with Google**, **GitHub**, **Apple** or **Microsoft** if
-   you sign in to Aurora that way, and finish in the window that opens.
-5. If MFA is required, enter an authenticator code or request an email code.
+The welcome tab opens on the first installation. You can also open it from
+the signed-out popup with **Continue with Aurora in this browser**.
+
+1. To use your existing Aurora web sign-in, select **Continue with Aurora**,
+   check your account and confirm access in Aurora. This option is for
+   `https://api.aurora.ink` only.
+2. Alternatively, open the extension popup. For a self-hosted server, set the
+   API URL in **Connection settings** first. Only HTTPS and local development
+   URLs on `http://localhost` or `http://127.0.0.1` are supported. Enter your
+   Aurora email and password, then select **Sign in securely**. Or select
+   Google, GitHub, Apple or Microsoft. If MFA is required, enter an
+   authenticator code or request an email code.
+3. Choose the workspace in the welcome tab or the popup. If it is missing,
+   check **Settings → Workspace** in Aurora and copy the **Workspace ID**
+   into the popup's **Connection settings**.
+4. For an encrypted workspace, select **Enable encrypted capture** in the
+   popup. Unlock the workspace in a trusted Aurora tab, compare the code
+   with the one in the popup, approve and reopen the popup to finish.
+   Never enter a recovery phrase in the clipper.
 
 The extension stores its refreshable session in `chrome.storage.local`; the API
 URL and Workspace ID use extension sync storage. MCP tokens are not used by the
@@ -57,6 +64,8 @@ Browser-managed pages, extension pages, and protected store pages cannot be
 captured.
 
 ## Update the extension
+
+Store installations receive updates through the browser. For unpacked installations:
 
 1. Download and extract the new release to a stable folder.
 2. Open `chrome://extensions`.

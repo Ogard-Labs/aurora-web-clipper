@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 
+const auroraOrigins = ['https://app.aurora.ink/*', 'https://app.auroradocs.eu/*', 'https://aurora.ink/*', 'https://auroradocs.eu/*']
 const requiredPermissions = new Set(['activeTab', 'alarms', 'contextMenus', 'identity', 'scripting', 'storage'])
 // None of these shows an install warning. A permission outside this list
 // could, and Chrome would disable the extension on update until the user
@@ -73,6 +74,12 @@ export async function validateManifest({ manifest, packageVersion }) {
 
   if (!manifest.background?.service_worker) {
     throw new Error('manifest.json must define background.service_worker')
+  }
+
+  const external = manifest.externally_connectable
+  if (!Array.isArray(external?.matches) || Object.keys(external).length !== 1 ||
+    external.matches.length !== auroraOrigins.length || !auroraOrigins.every((origin) => external.matches.includes(origin))) {
+    throw new Error('externally_connectable must list only the Aurora sites and web apps')
   }
 
   const requiredHosts = manifest.host_permissions ?? []

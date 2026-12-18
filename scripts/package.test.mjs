@@ -75,6 +75,7 @@ test('release package uses the exact lexical public-file allowlist', async () =>
     'src/popup.html',
     'src/popup.js',
     'src/popupState.js',
+    'src/theme.css',
     'src/tiptapHtml.js',
     'src/vendor/Readability.LICENSE.md',
     'src/vendor/Readability.js',
@@ -88,6 +89,10 @@ test('release package uses the exact lexical public-file allowlist', async () =>
     'src/vendor/noble/post-quantum/_crystals.js',
     'src/vendor/noble/post-quantum/ml-kem.js',
     'src/vendor/noble/post-quantum/utils.js',
+    'src/webConnect.js',
+    'src/webSignIn.js',
+    'src/welcome.html',
+    'src/welcome.js',
   ])
 })
 
@@ -100,7 +105,7 @@ test('release package bytes use fixed platform-independent stored entries', asyn
   const firstArchive = await readFile(archiveUrl)
   const entries = readCentralDirectoryEntries(firstArchive)
 
-  assert.equal(entries.length, 38)
+  assert.equal(entries.length, 43)
   for (const entry of entries) {
     assert.equal(entry.compressionMethod, 0, `${entry.name} must use ZIP STORE`)
     assert.equal(entry.dosDate, 33, `${entry.name} must use 1980-01-01`)

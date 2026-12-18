@@ -6,7 +6,7 @@ import { ensureHostPermission } from './permissions.js'
 import { freshLastCapture } from './menus.js'
 import { accountSessionRefused, appUrl as appUrlFor, capturePairingRefused, capturePath, chooseWorkspaceId, codeElsewhereMessage, disconnectActionLabel, disconnectConfirmMessage, disconnectedMessage, encryptedCaptureSuccessMessage, expiredRetriesMessage, objectUrl, pairedAgainMessage, pairingEndedMessage, providerMarks, shouldStopPairingPoll, workspaceChoices, workspaceHint, workspaceLoadProblem, workspaceOptionLabel } from './popupState.js'
 
-const form = Object.fromEntries(['apiUrl','workspaceId','stateConnect','stateApprove','pairingCode','pairingExpiry','openAurora','cancelPairing','previewTitle','previewUrl','signedOutPanel','signedInAs','sessionAvatar','pairClipper','pairingStatus','email','password','signIn','signOut','signOutReady','mfaPanel','mfaHint','mfaMethod','mfaCode','verifyMfa','requestEmailCode','cancelMfa','status','retryNotice','clearRetries','retryCapture','oauthProviders','statusAction','intro','accountBar','pairCard','captureCard','workspaceSelect','workspaceHint','note','tags','duplicate','duplicateOpen'].map((id) => [id, document.querySelector(`#${id}`)]))
+const form = Object.fromEntries(['apiUrl','workspaceId','stateConnect','stateApprove','pairingCode','pairingExpiry','openAurora','cancelPairing','previewTitle','previewUrl','signedOutPanel','webSignIn','signedInAs','sessionAvatar','pairClipper','pairingStatus','email','password','signIn','signOut','signOutReady','mfaPanel','mfaHint','mfaMethod','mfaCode','verifyMfa','requestEmailCode','cancelMfa','status','retryNotice','clearRetries','retryCapture','oauthProviders','statusAction','intro','accountBar','pairCard','captureCard','workspaceSelect','workspaceHint','note','tags','duplicate','duplicateOpen'].map((id) => [id, document.querySelector(`#${id}`)]))
 
 // The stored account session, only if it was issued by the AuroraCloud in
 // Connection settings (takeSession below).
@@ -67,6 +67,7 @@ function render() {
   setVisible(form.captureCard, (signedIn || paired) && !mfa && !pendingPairing)
   setVisible(form.pairCard, signedIn && !mfa && !pendingPairing && !currentCredentials)
   setVisible(form.signedOutPanel, !signedIn && !mfa)
+  setVisible(form.webSignIn, !busy && !sessionElsewhere && normalizeApiUrl(form.apiUrl.value) === DEFAULT_API_URL)
   setVisible(form.mfaPanel, mfa)
   setVisible(form.signOutReady, paired)
   // With the pairing gone (revoked, or the token refused) and nobody signed
@@ -337,7 +338,7 @@ function showPairingEnded({ waitingCaptureId = null, pairedAgain = false } = {},
 async function addressChanged() {
   const before = currentSession?.refreshToken ?? null
   takeSession((await chrome.storage.local.get({ session: null })).session)
-  if ((currentSession?.refreshToken ?? null) === before) { if (sessionElsewhere) showSessionElsewhere(); return }
+  if ((currentSession?.refreshToken ?? null) === before) { if (sessionElsewhere) showSessionElsewhere(); render(); return }
   resetWorkspaces(); if (sessionElsewhere) showSessionElsewhere(); else setStatus(''); render()
   if (!currentSession) return
   // Back at the address that issued the session. The worker lists workspaces

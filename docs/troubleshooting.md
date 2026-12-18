@@ -27,9 +27,11 @@
 - If the clipper says the sign-in code was asked for by another address, the
   API URL changed while it waited for your code. The code is sent only to the
   address that asked for it: sign in again.
-- No **Continue with …** buttons: the server does not allow provider sign-in
-  for this extension. Its administrator adds
-  `aknfkfnafcppbgknjbibgpcgfhlpgcme` to `AURORA_AUTH_CLIPPER_EXTENSION_IDS`.
+- **Continue with Aurora** is for the default hosted service. If you closed
+  the confirmation or the request expired, return to the welcome tab and
+  try again. For a self-hosted account, sign in from the popup.
+- If the provider buttons are missing, check that the administrator has
+  enabled the provider and [allowed this build’s extension ID](../README.md#self-hosted-servers).
   Email and password sign-in still works.
 - The provider window closed and nothing happened: the sign-in was cancelled.
   Select the button again.
