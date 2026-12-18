@@ -3,10 +3,10 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { CLIPPER_EXTENSION_ID, extensionIdFromKey, validateManifest } from '../scripts/validate.mjs'
 
-test('package and manifest versions are both the standalone 0.4.2 release', async () => {
+test('package and manifest versions are both the standalone 0.5.0 release', async () => {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '0.4.2')
+  assert.equal(pkg.version, '0.5.0')
   assert.equal(manifest.version, pkg.version)
 })
 
@@ -71,7 +71,7 @@ test('public release surfaces derive the archive name from the package version',
 
 const validManifest = {
   manifest_version: 3,
-  version: '0.4.2',
+  version: '0.5.0',
   icons: { 16: 'icons/icon-16.png', 32: 'icons/icon-32.png', 48: 'icons/icon-48.png', 128: 'icons/icon-128.png' },
   action: {
     default_popup: 'src/popup.html',
@@ -86,39 +86,39 @@ const validManifest = {
 }
 
 test('validateManifest accepts the expected standalone release manifest', async () => {
-  await validateManifest({ manifest: validManifest, packageVersion: '0.4.2' })
+  await validateManifest({ manifest: validManifest, packageVersion: '0.5.0' })
 })
 
 test('validateManifest requires the identity permission for provider sign-in', async () => {
   const manifest = { ...validManifest, permissions: ['activeTab', 'alarms', 'contextMenus', 'scripting', 'storage'] }
-  await assert.rejects(() => validateManifest({ manifest, packageVersion: '0.4.2' }), /identity/)
+  await assert.rejects(() => validateManifest({ manifest, packageVersion: '0.5.0' }), /identity/)
 })
 
 test('validateManifest requires the alarms permission, which drops waiting clips after 7 days', async () => {
   const manifest = { ...validManifest, permissions: ['activeTab', 'contextMenus', 'identity', 'scripting', 'storage'] }
-  await assert.rejects(() => validateManifest({ manifest, packageVersion: '0.4.2' }), /alarms/)
+  await assert.rejects(() => validateManifest({ manifest, packageVersion: '0.5.0' }), /alarms/)
 })
 
 test('validateManifest requires the Aurora icons for the toolbar and the extensions page', async () => {
   const { icons: _icons, ...withoutIcons } = validManifest
-  await assert.rejects(() => validateManifest({ manifest: withoutIcons, packageVersion: '0.4.2' }), /icon/)
+  await assert.rejects(() => validateManifest({ manifest: withoutIcons, packageVersion: '0.5.0' }), /icon/)
   const withoutToolbarIcon = { ...validManifest, action: { default_popup: 'src/popup.html' } }
-  await assert.rejects(() => validateManifest({ manifest: withoutToolbarIcon, packageVersion: '0.4.2' }), /icon/)
+  await assert.rejects(() => validateManifest({ manifest: withoutToolbarIcon, packageVersion: '0.5.0' }), /icon/)
 })
 
 test('the manifest key pins the extension ID AuroraCloud allowlists', async () => {
   assert.equal(extensionIdFromKey(validManifest.key), CLIPPER_EXTENSION_ID)
   assert.equal(CLIPPER_EXTENSION_ID, 'aknfkfnafcppbgknjbibgpcgfhlpgcme')
   const { key: _key, ...withoutKey } = validManifest
-  await assert.rejects(() => validateManifest({ manifest: withoutKey, packageVersion: '0.4.2' }), /key/)
+  await assert.rejects(() => validateManifest({ manifest: withoutKey, packageVersion: '0.5.0' }), /key/)
   const otherKey = Buffer.from('not the clipper key').toString('base64')
-  await assert.rejects(() => validateManifest({ manifest: { ...validManifest, key: otherKey }, packageVersion: '0.4.2' }), /extension ID/)
+  await assert.rejects(() => validateManifest({ manifest: { ...validManifest, key: otherKey }, packageVersion: '0.5.0' }), /extension ID/)
 })
 
 test('validateManifest rejects host_permissions containing <all_urls>', async () => {
   const manifest = { ...validManifest, host_permissions: ['<all_urls>'] }
   await assert.rejects(
-    () => validateManifest({ manifest, packageVersion: '0.4.2' }),
+    () => validateManifest({ manifest, packageVersion: '0.5.0' }),
     /must not request broad host access/,
   )
 })
@@ -126,7 +126,7 @@ test('validateManifest rejects host_permissions containing <all_urls>', async ()
 test('validateManifest rejects host_permissions containing https://*/*', async () => {
   const manifest = { ...validManifest, host_permissions: ['https://*/*'] }
   await assert.rejects(
-    () => validateManifest({ manifest, packageVersion: '0.4.2' }),
+    () => validateManifest({ manifest, packageVersion: '0.5.0' }),
     /must not request broad host access/,
   )
 })
@@ -134,7 +134,7 @@ test('validateManifest rejects host_permissions containing https://*/*', async (
 test('validateManifest rejects host_permissions containing *://*/*', async () => {
   const manifest = { ...validManifest, host_permissions: ['*://*/*'] }
   await assert.rejects(
-    () => validateManifest({ manifest, packageVersion: '0.4.2' }),
+    () => validateManifest({ manifest, packageVersion: '0.5.0' }),
     /must not request broad host access/,
   )
 })
@@ -143,7 +143,7 @@ for (const broadPattern of ['https://*/', 'http://*/', 'https://*/foo*', '*://*/
   test(`validateManifest rejects host_permissions containing ${broadPattern}`, async () => {
     const manifest = { ...validManifest, host_permissions: [broadPattern] }
     await assert.rejects(
-      () => validateManifest({ manifest, packageVersion: '0.4.2' }),
+      () => validateManifest({ manifest, packageVersion: '0.5.0' }),
       /must not request broad host access/,
     )
   })
@@ -152,7 +152,7 @@ for (const broadPattern of ['https://*/', 'http://*/', 'https://*/foo*', '*://*/
 test('validateManifest rejects missing optional_host_permissions', async () => {
   const { optional_host_permissions, ...manifest } = validManifest
   await assert.rejects(
-    () => validateManifest({ manifest, packageVersion: '0.4.2' }),
+    () => validateManifest({ manifest, packageVersion: '0.5.0' }),
     /optional_host_permissions/,
   )
 })
@@ -160,17 +160,17 @@ test('validateManifest rejects missing optional_host_permissions', async () => {
 test('validateManifest rejects optional_host_permissions without https wildcard', async () => {
   const manifest = { ...validManifest, optional_host_permissions: ['https://api.example.com/*'] }
   await assert.rejects(
-    () => validateManifest({ manifest, packageVersion: '0.4.2' }),
+    () => validateManifest({ manifest, packageVersion: '0.5.0' }),
     /optional_host_permissions/,
   )
 })
 
 test('validateManifest refuses a permission that would show an install warning', async () => {
   const manifest = { ...validManifest, permissions: [...validManifest.permissions, 'tabs'] }
-  await assert.rejects(() => validateManifest({ manifest, packageVersion: '0.4.2' }), /tabs/)
+  await assert.rejects(() => validateManifest({ manifest, packageVersion: '0.5.0' }), /tabs/)
 })
 
 test('validateManifest requires the Alt+Shift+S clip shortcut', async () => {
   const { commands: _commands, ...manifest } = validManifest
-  await assert.rejects(() => validateManifest({ manifest, packageVersion: '0.4.2' }), /Alt\+Shift\+S/)
+  await assert.rejects(() => validateManifest({ manifest, packageVersion: '0.5.0' }), /Alt\+Shift\+S/)
 })
