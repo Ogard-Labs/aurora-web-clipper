@@ -10,7 +10,6 @@ For an end-to-end installation walkthrough, use the dedicated
 
 - A Chromium-based browser that supports Manifest V3 extensions
 - An AuroraCloud or compatible self-hosted workspace
-- Your workspace's API URL and Workspace ID
 - An Aurora account with access to that workspace
 
 Browser-only workspaces and Local folders workspaces are not supported because
@@ -37,23 +36,32 @@ for the protected workflow and required deployment setup.
 
 ## Connect Aurora
 
+A new install opens **Save your first clip**. For the default AuroraCloud,
+select **Continue with Aurora** and confirm access in Aurora. Return to the
+welcome tab, select your workspace and follow the instructions for your
+first clip. To reopen the guide while signed out, select **Continue with Aurora
+in this browser** in the popup. Updating the extension skips this guide.
+
+For email, a provider or a self-hosted server, use the popup directly.
+
 1. Open the extension popup.
 2. Keep the production API URL, `https://api.aurora.ink`, or enter the URL
    supplied by your self-hosted administrator. Self-hosted APIs must use HTTPS;
    `http://localhost` and `http://127.0.0.1` are allowed for local development.
-3. After you sign in, the popup lists your workspaces and picks one. To use a
-   workspace you can't see there, enter its **Workspace ID** under
-   **Connection settings** (Aurora shows it in **Settings → Workspace**).
-4. Enter your Aurora email and password, then select **Sign in securely**. Or
+3. Enter your Aurora email and password, then select **Sign in securely**. Or
    select **Continue with Google**, **GitHub**, **Apple** or **Microsoft** if
    you sign in to Aurora that way. The provider opens in its own window and
    returns to AuroraCloud, which hands a one-time code back to this extension.
    The buttons appear only when the server allows this extension (see
    [Self-hosted servers](#self-hosted-servers)).
-5. If prompted for MFA, use your authenticator code or request and enter an
+4. If prompted for MFA, use your authenticator code or request and enter an
    email code. Apple, and Microsoft when it reports MFA, may skip this step.
-6. Select **Enable encrypted capture**, open Aurora in a trusted tab, and
-   approve the one-time pairing code for the unlocked workspace.
+5. After you sign in, the popup lists your workspaces and picks one. To use a
+   workspace you can't see there, enter its **Workspace ID** under
+   **Connection settings** (Aurora shows it in **Settings → Workspace**).
+6. For an encrypted workspace, select **Enable encrypted capture**, open Aurora
+   in a trusted tab, and approve the one-time pairing code for the unlocked
+   workspace.
 
 Pairing exchanges the interactive session for a scoped clipper credential. The
 extension then encrypts captures locally and sends only opaque envelopes to the
@@ -73,10 +81,11 @@ storage, page-access, and deletion behavior.
 
 ### Self-hosted servers
 
-Provider sign-in needs the server to allow this extension's fixed ID,
-`aknfkfnafcppbgknjbibgpcgfhlpgcme`, in `AURORA_AUTH_CLIPPER_EXTENSION_IDS`. The
-providers need no extra redirect URI. Without it, email and password sign-in
-still works.
+Provider sign-in requires the server to allow the installed extension in
+`AURORA_AUTH_CLIPPER_EXTENSION_IDS`. The unpacked ZIP uses
+`aknfkfnafcppbgknjbibgpcgfhlpgcme`, and the Chrome Web Store build uses
+`agfidojlkkmgmkfecfbbdnhjebbnnbjb`. The providers need no extra redirect URI.
+Email and password sign-in also works without this configuration.
 
 ## Capture content
 

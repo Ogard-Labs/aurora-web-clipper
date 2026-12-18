@@ -1,0 +1,87 @@
+name: Chrome Web Store status
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 */6 * * *'
+
+permissions: {}
+
+concurrency:
+  group: chrome-web-store-status
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'Ogard-Labs/aurora-web-clipper' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: chrome-web-store
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      result: ${{ steps.status.outputs.result }}
+      level: ${{ steps.status.outputs.level }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Find latest stable GitHub release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Authenticate with read-only Chrome Web Store scope
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.CWS_WIF_PROVIDER }}
+          service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore.readonly
+          create_credentials_file: false
+      - name: Compare submitted and published versions
+        id: status
+        env:
+          CWS_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: node scripts/chrome-web-store-status.mjs
+
+  report:
+    needs: check
+    name: ${{ needs.check.outputs.result }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    steps:
+      - name: Annotate changes since the last successful scheduled check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.check.outputs.result }}
+          LEVEL: ${{ needs.check.outputs.level }}
+        run: |
+          set -euo pipefail
+          previous=''
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            run=$(gh run list --workflow chrome-web-store-status.yml --branch main --event schedule \
+              --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+            if [[ -n "$run" ]]; then
+              previous=$(gh run view "$run" --json jobs --jq '.jobs[].name | select(startswith("Store status · "))')
+            fi
+          fi
+          if [[ "$RESULT" != "$previous" ]]; then
+            echo "::$LEVEL::$RESULT"
+          fi

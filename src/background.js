@@ -5,6 +5,10 @@ import { OAuthCancelledError, runOAuthSignIn } from './oauth.js'
 import { forgetClipperTokens } from './clipperApi.js'
 import { RETRY_KEY, createClipperState, isPairing } from './clipperState.js'
 import { accountSessionRefused, capturePairingRefused } from './popupState.js'
+import { registerWebConnect } from './webConnect.js'
+
+registerWebConnect()
+const welcomeUrl = chrome.runtime.getURL('src/welcome.html')
 
 // Every capture, from the popup, the right-click menu or the shortcut, runs
 // through clip() below and reports with report().
@@ -64,7 +68,8 @@ chrome.runtime.onStartup.addListener(() => {
   void expireRetries().catch(() => {})
 })
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason === 'install') void chrome.tabs.create({ url: welcomeUrl }).catch(() => {})
   chrome.contextMenus.removeAll(() => {
     for (const item of MENU_ITEMS) chrome.contextMenus.create(item)
   })
@@ -339,6 +344,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void finishCrop(message, sender)
     return false
   }
+  // The packaged welcome tab can list workspaces, like the popup. No
+  // other tab (including an injected script) may use the account session.
+  if (message?.type === 'AURORA_LIST_WORKSPACES' && (sender.tab === undefined || sender.url === welcomeUrl)) {
+    listWorkspaces().then((result) => sendResponse({ ok: true, ...result }), async (error) => sendResponse({ ...errorResponse(error), ...(await endSessionIfRefused(error)) }))
+    return true
+  }
   // Everything else comes from the popup. The crop overlay above is the only
   // script the clipper puts into a page that sends messages, and a page's tab
   // may not ask the worker to clip, retry, clear waiting clips, or use the
@@ -350,10 +361,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === 'AURORA_CLIP') {
     runAndReport({ mode: message.mode, note: message.note ?? '', tags: message.tags ?? [], tabId: message.tabId }).then(sendResponse)
-    return true
-  }
-  if (message?.type === 'AURORA_LIST_WORKSPACES') {
-    listWorkspaces().then((result) => sendResponse({ ok: true, ...result }), async (error) => sendResponse({ ...errorResponse(error), ...(await endSessionIfRefused(error)) }))
     return true
   }
   if (message?.type === 'AURORA_FIND_CLIP') {

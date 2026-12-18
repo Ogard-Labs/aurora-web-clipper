@@ -81,12 +81,23 @@ const validManifest = {
   permissions: ['activeTab', 'alarms', 'contextMenus', 'identity', 'scripting', 'storage'],
   commands: { 'clip-page': { suggested_key: { default: 'Alt+Shift+S' }, description: 'Clip this page to Aurora' } },
   key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmPkX8rpIlTKA6Xep6OKALQWl4yss2FPs8jDsCsBQEP552SD2grB7RF0oNlGCiBhJV2w2leJdbosDUV2nrTRuximrJf16fGFgwC31Q8WV/Fl9ZWVr/F0ZVFoI25Tg7UXczguN38pdu3tO2Va1hsWiv3x+Dr1JObMfoOUeHgIiF2qDvnhDFWcrJspR3mpX+ccgIdNRIeNyC+aqmO1Bnau/wXOo3t6bvOC21/Lv5VzKflHCZESBnFyHMH4EA1ixdAU+iJ3faD/qhJIn8uc2XURb6JmVL8cLoBiwiCf1Pjpn/2mmFoc6zwK4BPkCes0+V0gMA5JVi62fw0r3Z9x+GartOQIDAQAB',
+  externally_connectable: { matches: ['https://app.aurora.ink/*', 'https://app.auroradocs.eu/*', 'https://aurora.ink/*', 'https://auroradocs.eu/*'] },
   host_permissions: ['https://api.aurora.ink/*', 'https://api.auroradocs.eu/*', 'http://localhost/*', 'http://127.0.0.1/*'],
   optional_host_permissions: ['https://*/*'],
 }
 
 test('validateManifest accepts the expected standalone release manifest', async () => {
   await validateManifest({ manifest: validManifest, packageVersion: '0.5.0' })
+})
+
+test('external messages are limited to the hosted Aurora sites and web apps', async () => {
+  const expected = validManifest.externally_connectable.matches
+  for (const external of [undefined, { matches: [...expected, 'https://*.aurora.ink/*'] }, { matches: expected, ids: ['*'] }]) {
+    await assert.rejects(() => validateManifest({
+      manifest: { ...validManifest, externally_connectable: external },
+      packageVersion: validManifest.version,
+    }), /externally_connectable/)
+  }
 })
 
 test('validateManifest requires the identity permission for provider sign-in', async () => {

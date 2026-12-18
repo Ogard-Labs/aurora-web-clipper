@@ -18,6 +18,7 @@
   "commands": {
     "clip-page": { "suggested_key": { "default": "Alt+Shift+S" }, "description": "Clip this page to Aurora" }
   },
+  "externally_connectable": { "matches": ["https://app.aurora.ink/*", "https://app.auroradocs.eu/*", "https://aurora.ink/*", "https://auroradocs.eu/*"] },
   "host_permissions": ["https://api.aurora.ink/*", "https://api.auroradocs.eu/*", "http://localhost/*", "http://127.0.0.1/*"],
   "optional_host_permissions": ["https://*/*"]
 }

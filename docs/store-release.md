@@ -108,9 +108,8 @@ environment named `chrome-web-store`:
 
 - Leave required reviewers **off** (or do **not** enable `prevent_self_review`)
   so tagging a release submits automatically without stalling.
-- Optional: restrict **Deployment branches and tags** to tag pattern `v*` (plus
-  `main` if you plan to trigger manual `workflow_dispatch` runs against older
-  tags).
+- Restrict **Deployment branches and tags** to tag pattern `v*` for releases
+  and branch `main` for scheduled and manual status checks.
 - Add these **environment variables** (none are secret keys):
 
 | Variable | Value |
@@ -128,6 +127,41 @@ tag push instead of waiting for the daily schedule in `Ogard-Labs/auroradocs`,
 create a fine-grained PAT with **Contents: Read and write** on
 `Ogard-Labs/auroradocs` (required by GitHub for `repository_dispatch`) and store
 it as the repository secret `AURORA_DISPATCH_TOKEN`.
+
+## Check store access and review status
+
+After the [Chrome Web Store status workflow](../.github/workflows/chrome-web-store-status.yml)
+lands on `main`, select it under Actions and choose **Run workflow** on `main`.
+The equivalent CLI command is `gh workflow run chrome-web-store-status.yml --ref main`.
+This verifies OIDC, the linked service account and read access even before
+`CWS_ENABLED` is set. It requests the
+[read-only scope](https://developer.chrome.com/docs/webstore/using-api#authorization)
+and calls only [GET fetchStatus](https://developer.chrome.com/docs/webstore/api/reference/rest/v2/publishers.items/fetchStatus)
+on the store. It never uploads, submits or publishes. A successful check
+does not establish that the separate write path works.
+
+The check also runs at 00:23, 06:23, 12:23 and 18:23 UTC on `main`. Each run
+summarizes the submitted and published revisions separately. The report job
+name is `Store status · <state> · vX.Y.Z · <alignment>`. Use
+`gh run view <run-id> --json jobs --jq '.jobs[].name'` to read it. The tag
+comes from the latest stable GitHub release. The state describes the most
+recent submission if present, otherwise the published revision. A takedown
+overrides both. For example, `STAGED` means approved and held for publication,
+and `REJECTED` requires reading the dashboard before resubmission.
+
+- `MATCH` means the reported active public version matches the GitHub tag.
+- `ROLLOUT` means Google reports that version in a partial or mixed rollout.
+- `AWAITING_PUBLICATION` means that tag is in review or staged.
+- `MISMATCH`, `NOT_PUBLIC` and `UNKNOWN_VERSION` flag discrepancies, no public
+  listing or incomplete version information respectively.
+
+The first scheduled observation and subsequent changes produce a GitHub
+Actions notice or warning. Manual checks always annotate their own result.
+The comparison uses the previous successful scheduled run, so a manual check
+cannot consume an alert. A successful workflow means the check ran, even
+when the review was rejected. Private notification consumers can compare
+report job names across successful scheduled runs. No public issue is created.
+When a check fails, inspect the failing step before trusting an older report.
 
 ## Releasing a new version
 
@@ -149,7 +183,7 @@ it as the repository secret `AURORA_DISPATCH_TOKEN`.
   not disabled on update.
 - **Upload-only test / staged rollout:** Run the **Release** workflow manually
   (`workflow_dispatch`) with an existing `tag` (e.g. `v0.5.0`), `upload_only: true`
-  to verify OIDC + upload without submitting for review, or
+  to replace the draft upload without submitting for review, or
   `publish_type: STAGED_PUBLISH` to hold rollout after Google approves review.
 
 ## Optional future stores

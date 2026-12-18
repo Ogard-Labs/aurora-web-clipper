@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Get started with Aurora Web Clipper</title>
+    <link rel="icon" href="../icons/icon-32.png" />
+    <link rel="stylesheet" href="theme.css" />
+    <style>
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      body { margin: 0; background: var(--content-bg); color: var(--text-1); font-size: 15px; line-height: 1.55; }
+      main { max-width: 620px; padding: clamp(28px, 7vh, 80px) 20px 40px; margin: auto; }
+      header { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+      h1 { font-size: clamp(28px, 6vw, 40px); margin: 28px 0 22px; line-height: 1.15; letter-spacing: -0.03em; }
+      h2 { margin: 0; font-size: 17px; }
+      ol { list-style: none; padding: 0; margin: 0; border-radius: var(--radius-lg); border: 1px solid var(--border-strong); background: var(--panel); }
+      li { padding: 22px clamp(14px, 4vw, 24px); display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 14px; }
+      li + li { border-top: 1px solid var(--border-strong); }
+      .number { background: var(--accent-quiet); color: var(--accent-ink); border-radius: var(--radius-full); height: 28px; text-align: center; font-size: 14px; line-height: 28px; font-weight: 600; }
+      p { margin: 5px 0 0; color: var(--text-2); overflow-wrap: anywhere; }
+      a { color: var(--accent-ink); text-underline-offset: 3px; }
+      strong { color: var(--text-1); font-weight: 600; }
+      .hint, footer { font-size: 14px; margin-top: 12px; }
+      button, select { font: inherit; font-weight: 500; padding: 9px 15px; border-radius: var(--radius-md); margin-top: 14px; border: 1px solid var(--border-strong); cursor: pointer; }
+      button { background: var(--accent); color: var(--accent-text); }
+      button:enabled:hover { filter: brightness(1.08); }
+      :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+      select { width: 100%; background: var(--surface); color: var(--text-1); }
+      :disabled { cursor: wait; opacity: .7; }
+      #error { color: var(--danger-ink); }
+      footer { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; margin-top: 22px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header><img src="../icons/icon-48.png" width="34" height="34" alt="" /> Aurora Web Clipper</header>
+      <h1>Save your first clip</h1>
+      <ol>
+        <li>
+          <span class="number" aria-hidden="true">1</span>
+          <div>
+            <h2>Connect to Aurora</h2>
+            <p id="account" role="status">Checking this browser…</p>
+            <button type="button" id="connect" hidden>Continue with Aurora</button>
+            <p id="alternative" class="hint" hidden>Prefer email, a provider or a self-hosted server? Open <strong>Aurora Web Clipper</strong> from your browser’s Extensions menu.</p>
+            <p id="error" role="alert"></p>
+          </div>
+        </li>
+        <li>
+          <span class="number" aria-hidden="true">2</span>
+          <div>
+            <h2 id="destination">Choose a workspace</h2>
+            <select id="workspace" aria-labelledby="destination" hidden></select>
+            <p id="guidance" role="status">After you sign in, pick the Inbox where you want to save clips.</p>
+            <button type="button" id="refresh" hidden>Refresh workspaces</button>
+          </div>
+        </li>
+        <li>
+          <span class="number" aria-hidden="true">3</span>
+          <div>
+            <h2>Clip a page</h2>
+            <p>Visit an article or <a href="https://aurora.ink/" target="_blank" rel="noopener noreferrer">try Aurora’s homepage</a>. Open <strong>Aurora Web Clipper</strong> from Extensions, check the workspace and select <strong>Clip page</strong>. Find the link in your Aurora Inbox.</p>
+            <p class="hint">Pin the clipper in Extensions to keep it on your toolbar.</p>
+          </div>
+        </li>
+      </ol>
+      <footer>
+        <a href="https://app.aurora.ink/" target="_blank" rel="noopener noreferrer">Open Aurora</a>
+        <a href="https://github.com/Ogard-Labs/aurora-web-clipper/blob/main/docs/setup.md" target="_blank" rel="noopener noreferrer">Setup guide</a>
+      </footer>
+    </main>
+    <script src="welcome.js" type="module"></script>
+  </body>
+</html>

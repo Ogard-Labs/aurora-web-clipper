@@ -329,3 +329,15 @@ function normalizeMfaChallenge(payload, fallbackEmail) {
     preferredMethod,
   }
 }
+
+// The browser and the extension must never renew the same session.
+export async function exchangeWebApproval({ extensionId, verifier, code, fetchImpl = fetch }) {
+  const payload = await requestJson({
+    apiUrl: DEFAULT_API_URL,
+    path: '/auth/clipper/exchange',
+    method: 'POST',
+    body: { extensionId, verifier, code },
+    fetchImpl,
+  })
+  return normalizeSession(payload, DEFAULT_API_URL)
+}
