@@ -1,3 +1,4 @@
+import { resolveSafeHref, resolveSafeHttpUrl } from './tiptapHtml.js'
 import { ml_kem768 } from './vendor/noble/post-quantum/ml-kem.js'
 
 // The capture envelope, as Aurora's capture protocol defines it.
@@ -72,22 +73,55 @@ function assertEncryptedCiphertext(ciphertext) {
   }
 }
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/
+
+function assertValidCaptureContent(content) {
+  if (!isRecord(content) || content.type !== 'doc') throw new Error('CAPTURE_CONTENT_INVALID')
+  const stack = [content]
+  while (stack.length > 0) {
+    const node = stack.pop()
+    if (!isRecord(node) || typeof node.type !== 'string') throw new Error('CAPTURE_CONTENT_INVALID')
+    if (node.marks !== undefined) {
+      if (!Array.isArray(node.marks)) throw new Error('CAPTURE_CONTENT_INVALID')
+      for (const mark of node.marks) {
+        if (!isRecord(mark) || typeof mark.type !== 'string') throw new Error('CAPTURE_CONTENT_INVALID')
+        if (mark.type === 'link') {
+          if (
+            !isRecord(mark.attrs) ||
+            typeof mark.attrs.href !== 'string' ||
+            mark.attrs.href.trim() !== mark.attrs.href ||
+            CONTROL_CHAR_PATTERN.test(mark.attrs.href) ||
+            !resolveSafeHref(mark.attrs.href)
+          ) {
+            throw new Error('CAPTURE_CONTENT_INVALID')
+          }
+        }
+      }
+    }
+    if (node.content !== undefined) {
+      if (!Array.isArray(node.content)) throw new Error('CAPTURE_CONTENT_INVALID')
+      for (const child of node.content) stack.push(child)
+    }
+  }
+}
+
 export function validateCapturePayload(value) {
   if (!isRecord(value) || value.version !== 1) throw new Error('CAPTURE_PAYLOAD_INVALID')
   assertId(value.captureId)
   assertId(value.objectId)
   if (value.objectType !== 'bookmark' && value.objectType !== 'page') throw new Error('CAPTURE_OBJECT_TYPE_INVALID')
   if (typeof value.title !== 'string') throw new Error('CAPTURE_TITLE_INVALID')
-  if (typeof value.sourceUrl !== 'string') throw new Error('CAPTURE_URL_INVALID')
-  try {
-    const url = new URL(value.sourceUrl)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error()
-  } catch {
+  if (
+    typeof value.sourceUrl !== 'string' ||
+    value.sourceUrl.trim() !== value.sourceUrl ||
+    CONTROL_CHAR_PATTERN.test(value.sourceUrl) ||
+    !resolveSafeHttpUrl(value.sourceUrl)
+  ) {
     throw new Error('CAPTURE_URL_INVALID')
   }
   if (value.description !== null && typeof value.description !== 'string') throw new Error('CAPTURE_DESCRIPTION_INVALID')
   if (value.inbox !== true) throw new Error('CAPTURE_INBOX_INVALID')
-  if (value.content !== null && (!isRecord(value.content) || value.content.type !== 'doc')) throw new Error('CAPTURE_CONTENT_INVALID')
+  if (value.content !== null) assertValidCaptureContent(value.content)
   if (typeof value.capturedAt !== 'string' || !Number.isFinite(Date.parse(value.capturedAt)) || new Date(value.capturedAt).toISOString() !== value.capturedAt) throw new Error('CAPTURE_TIMESTAMP_INVALID')
   if (new TextEncoder().encode(JSON.stringify(value)).byteLength > CAPTURE_PLAINTEXT_LIMIT_BYTES) throw new Error('CAPTURE_TOO_LARGE')
   return value

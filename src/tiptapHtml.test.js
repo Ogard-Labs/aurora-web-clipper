@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import vm from 'node:vm'
-import { htmlNodesToBlocks } from './tiptapHtml.js'
+import { htmlNodesToBlocks, resolveSafeHref, resolveSafeHttpUrl } from './tiptapHtml.js'
 
 const TEXT_NODE = 3
 const ELEMENT_NODE = 1
@@ -50,7 +50,7 @@ test('preserves bold links inside selected paragraphs', () => {
           text: 'Aurora',
           marks: [
             { type: 'bold' },
-            { type: 'link', attrs: { href: 'https://aurora.ink', target: '_blank' } },
+            { type: 'link', attrs: { href: 'https://aurora.ink', target: '_blank', rel: 'noopener noreferrer' } },
           ],
         },
       ],
@@ -72,7 +72,7 @@ test('resolves relative selected links against the clipped page URL', () => {
         {
           type: 'text',
           text: 'Docs',
-          marks: [{ type: 'link', attrs: { href: 'https://aurora.ink/docs', target: '_blank' } }],
+          marks: [{ type: 'link', attrs: { href: 'https://aurora.ink/docs', target: '_blank', rel: 'noopener noreferrer' } }],
         },
       ],
     },
@@ -138,17 +138,17 @@ test('allows explicit safe URL schemes (http, https, mailto, tel) and relative a
     {
       type: 'paragraph',
       content: [
-        { type: 'text', text: 'Web', marks: [{ type: 'link', attrs: { href: 'https://aurora.ink/docs', target: '_blank' } }] },
+        { type: 'text', text: 'Web', marks: [{ type: 'link', attrs: { href: 'https://aurora.ink/docs', target: '_blank', rel: 'noopener noreferrer' } }] },
         { type: 'text', text: ' ' },
-        { type: 'text', text: 'Plain', marks: [{ type: 'link', attrs: { href: 'http://example.com/guide', target: '_blank' } }] },
+        { type: 'text', text: 'Plain', marks: [{ type: 'link', attrs: { href: 'http://example.com/guide', target: '_blank', rel: 'noopener noreferrer' } }] },
         { type: 'text', text: ' ' },
-        { type: 'text', text: 'Relative', marks: [{ type: 'link', attrs: { href: 'https://aurora.ink/pricing', target: '_blank' } }] },
+        { type: 'text', text: 'Relative', marks: [{ type: 'link', attrs: { href: 'https://aurora.ink/pricing', target: '_blank', rel: 'noopener noreferrer' } }] },
         { type: 'text', text: ' ' },
-        { type: 'text', text: 'Anchor', marks: [{ type: 'link', attrs: { href: 'https://aurora.ink/product/overview#security', target: '_blank' } }] },
+        { type: 'text', text: 'Anchor', marks: [{ type: 'link', attrs: { href: 'https://aurora.ink/product/overview#security', target: '_blank', rel: 'noopener noreferrer' } }] },
         { type: 'text', text: ' ' },
-        { type: 'text', text: 'Email', marks: [{ type: 'link', attrs: { href: 'mailto:security@aurora.ink', target: '_blank' } }] },
+        { type: 'text', text: 'Email', marks: [{ type: 'link', attrs: { href: 'mailto:security@aurora.ink', target: '_blank', rel: 'noopener noreferrer' } }] },
         { type: 'text', text: ' ' },
-        { type: 'text', text: 'Phone', marks: [{ type: 'link', attrs: { href: 'tel:+4712345678', target: '_blank' } }] },
+        { type: 'text', text: 'Phone', marks: [{ type: 'link', attrs: { href: 'tel:+4712345678', target: '_blank', rel: 'noopener noreferrer' } }] },
       ],
     },
   ])
@@ -215,19 +215,54 @@ test('rejects relative and malformed links when baseUrl is missing or uses a non
   }
 })
 
-test('Readability._fixRelativeUris strips javascript, data, and vbscript links across casing and whitespace', async () => {
+test('resolveSafeHttpUrl and resolveSafeHref enforce strict URL scheme allowlists', () => {
+  assert.equal(resolveSafeHttpUrl('https://aurora.ink'), 'https://aurora.ink')
+  assert.equal(resolveSafeHttpUrl('https://aurora.ink/'), 'https://aurora.ink/')
+  assert.equal(resolveSafeHttpUrl('  http://example.com/a?b=1#c  '), 'http://example.com/a?b=1#c')
+  for (const bad of [
+    '',
+    '   ',
+    null,
+    undefined,
+    123,
+    '/relative',
+    '#hash',
+    'mailto:help@aurora.ink',
+    'tel:+4712345678',
+    'javascript:alert(document.domain)',
+    'JAVASCRIPT:alert(1)',
+    'java\t\nscript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+    'blob:https://aurora.ink/550e8400-e29b-41d4-a716-446655440000',
+    'custom:payload',
+  ]) {
+    assert.equal(resolveSafeHttpUrl(bad), null, `expected resolveSafeHttpUrl(${JSON.stringify(bad)}) to be null`)
+  }
+
+  assert.equal(resolveSafeHref('mailto:help@aurora.ink'), 'mailto:help@aurora.ink')
+  assert.equal(resolveSafeHref('tel:+4712345678'), 'tel:+4712345678')
+  assert.equal(resolveSafeHref('/docs', { baseUrl: 'https://aurora.ink/blog/post' }), 'https://aurora.ink/docs')
+  assert.equal(resolveSafeHref('/docs'), null)
+  assert.equal(resolveSafeHref('#section'), null)
+})
+
+test('Readability._fixRelativeUris enforces an explicit allowlist (http, https, mailto, tel, and #hash)', async () => {
   const readabilitySource = await readFile(new URL('./vendor/Readability.js', import.meta.url), 'utf8')
   const sandbox = { URL, module: { exports: null } }
   vm.runInNewContext(readabilitySource, sandbox)
   const Readability = sandbox.module.exports
-  function mockLink(href, label) {
-    const textChild = { nodeType: TEXT_NODE, textContent: label }
+  function mockLink(href, label, multiChild = false) {
+    const childNodes = multiChild
+      ? [{ nodeType: ELEMENT_NODE, tagName: 'STRONG', textContent: label }, { nodeType: TEXT_NODE, textContent: '!' }]
+      : [{ nodeType: TEXT_NODE, textContent: label }]
     const link = {
       nodeType: ELEMENT_NODE,
       tagName: 'A',
       href,
-      textContent: label,
-      childNodes: [textChild],
+      textContent: multiChild ? `${label}!` : label,
+      childNodes,
       get firstChild() {
         return this.childNodes[0] ?? null
       },
@@ -247,7 +282,14 @@ test('Readability._fixRelativeUris strips javascript, data, and vbscript links a
     mockLink('java\tscript:alert(1)', 'tab-js'),
     mockLink('data:text/html,<script>alert(1)</script>', 'data-html'),
     mockLink('vbscript:msgbox(1)', 'vbs'),
+    mockLink('file:///etc/passwd', 'file-uri'),
+    mockLink('blob:https://aurora.ink/123', 'blob-uri'),
+    mockLink('custom:payload', 'custom-uri', true),
+    mockLink('   \u0000\t  ', 'empty-ctrl'),
     mockLink('/docs', 'safe-relative'),
+    mockLink('#section-2', 'safe-hash'),
+    mockLink('mailto:security@aurora.ink', 'safe-mailto'),
+    mockLink('tel:+4712345678', 'safe-tel'),
   ]
   const containerNodes = [...links]
   for (const link of links) {
@@ -274,6 +316,10 @@ test('Readability._fixRelativeUris strips javascript, data, and vbscript links a
           tagName: tag.toUpperCase(),
           childNodes: children,
           appendChild(child) {
+            for (const src of links) {
+              const idx = src.childNodes.indexOf(child)
+              if (idx !== -1) src.childNodes.splice(idx, 1)
+            }
             children.push(child)
           },
         }
@@ -287,13 +333,47 @@ test('Readability._fixRelativeUris strips javascript, data, and vbscript links a
 
   Readability.prototype._fixRelativeUris.call(fakeReader, {})
 
-  assert.deepEqual(containerNodes.slice(0, 5), [
+  assert.deepEqual(containerNodes.slice(0, 7), [
     { nodeType: TEXT_NODE, textContent: 'upper-js' },
     { nodeType: TEXT_NODE, textContent: 'padded-js' },
     { nodeType: TEXT_NODE, textContent: 'tab-js' },
     { nodeType: TEXT_NODE, textContent: 'data-html' },
     { nodeType: TEXT_NODE, textContent: 'vbs' },
+    { nodeType: TEXT_NODE, textContent: 'file-uri' },
+    { nodeType: TEXT_NODE, textContent: 'blob-uri' },
   ])
-  assert.equal(containerNodes[5].tagName, 'A')
-  assert.equal(containerNodes[5].href, 'https://aurora.ink/docs')
+  assert.equal(containerNodes[7].tagName, 'SPAN')
+  assert.equal(containerNodes[7].childNodes.length, 2)
+  assert.deepEqual(containerNodes[8], { nodeType: TEXT_NODE, textContent: 'empty-ctrl' })
+  assert.equal(containerNodes[9].tagName, 'A')
+  assert.equal(containerNodes[9].href, 'https://aurora.ink/docs')
+  assert.equal(containerNodes[10].tagName, 'A')
+  assert.equal(containerNodes[10].href, '#section-2')
+  assert.equal(containerNodes[11].tagName, 'A')
+  assert.equal(containerNodes[11].href, 'mailto:security@aurora.ink')
+  assert.equal(containerNodes[12].tagName, 'A')
+  assert.equal(containerNodes[12].href, 'tel:+4712345678')
+
+  // With a non-http(s) baseURI (e.g. file://), relative links do not resolve to file:// and are stripped.
+  const fileRel = mockLink('/etc/passwd', 'rel-on-file')
+  const fileHttps = mockLink('https://aurora.ink/ok', 'https-on-file')
+  const fileNodes = [fileRel, fileHttps]
+  for (const link of fileNodes) {
+    link.parentNode = {
+      replaceChild(replacement, target) {
+        const idx = fileNodes.indexOf(target)
+        if (idx !== -1) fileNodes[idx] = replacement
+      },
+    }
+  }
+  Readability.prototype._fixRelativeUris.call({
+    ...fakeReader,
+    _doc: { ...fakeReader._doc, baseURI: 'file:///Users/alice/post.html', documentURI: 'file:///Users/alice/post.html' },
+    _getAllNodesWithTag(_root, tags) {
+      return tags.includes('a') ? [fileRel, fileHttps] : []
+    },
+  }, {})
+  assert.deepEqual(fileNodes[0], { nodeType: TEXT_NODE, textContent: 'rel-on-file' })
+  assert.equal(fileNodes[1].tagName, 'A')
+  assert.equal(fileNodes[1].href, 'https://aurora.ink/ok')
 })

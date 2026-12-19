@@ -1,5 +1,5 @@
 import { DEFAULT_API_URL, SessionElsewhereError, listWorkspacesWithSession, normalizeApiUrl, sessionServes } from './auth.js'
-import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, endRefusedPairing, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, retryPreparedCapture } from './capture.js'
+import { CaptureBlockedError, NO_ARTICLE_NOTICE, RASTER_TYPES, checkWorkspace, cropImage, cropOverlay, encryptedCapture, endRefusedPairing, findExistingClip, imageBox, normalizeUrl, quickCapture, readArticle, readPage, requireSafeCaptureUrl, retryPreparedCapture } from './capture.js'
 import { CLIP_PAGE_COMMAND, MENU_ITEMS, SUCCESS_BADGE_MS, badgeFor, requestFromMenu } from './menus.js'
 import { OAuthCancelledError, runOAuthSignIn } from './oauth.js'
 import { forgetClipperTokens } from './clipperApi.js'
@@ -221,12 +221,14 @@ async function rememberClip(workspaceId, url, objectId) {
 
 async function save(context, request, page, image = null) {
   const { mode } = request
+  const safeUrl = requireSafeCaptureUrl(page?.url, mode)
+  const safePage = { ...page, url: safeUrl }
   if (context.authorization) {
-    const result = await encryptedCapture({ storage: chrome.storage.local, apiUrl: context.apiUrl, credentials: context.credentials, authorization: context.authorization, workspaceId: context.workspaceId, mode, page, note: request.note, tags: request.tags, onWaiting: request.onWaiting })
+    const result = await encryptedCapture({ storage: chrome.storage.local, apiUrl: context.apiUrl, credentials: context.credentials, authorization: context.authorization, workspaceId: context.workspaceId, mode, page: safePage, note: request.note, tags: request.tags, onWaiting: request.onWaiting })
     return { objectId: result.objectId, path: 'encrypted', notice: result.notice }
   }
-  const result = await quickCapture({ apiUrl: context.apiUrl, session: context.session, workspaceId: context.workspaceId, mode, page, note: request.note, tags: request.tags, image, onSession: saveSession })
-  await rememberClip(context.workspaceId, page.url, result.objectId)
+  const result = await quickCapture({ apiUrl: context.apiUrl, session: context.session, workspaceId: context.workspaceId, mode, page: safePage, note: request.note, tags: request.tags, image, onSession: saveSession })
+  await rememberClip(context.workspaceId, safeUrl, result.objectId)
   return { objectId: result.objectId, path: 'quick' }
 }
 
@@ -239,12 +241,18 @@ async function clip(request) {
     if (context.sessionElsewhere) throw new SessionElsewhereError(context.apiUrl)
     throw new Error('Sign in to the clipper first.')
   }
+  if (request.mode === 'link') {
+    if (!request.linkUrl) throw new Error('No link to clip.')
+    requireSafeCaptureUrl(request.linkUrl, 'link')
+  }
   const tab = typeof request.tabId === 'number' ? await chrome.tabs.get(request.tabId) : await activeTab()
   const frameId = request.frameId ?? 0
   const imageMode = request.mode === 'screenshot' || request.mode === 'image'
   if (imageMode && context.authorization) throw new CaptureBlockedError("Screenshots aren't available for encrypted workspaces yet.", 'IMAGE_ENCRYPTED')
 
   if (request.mode === 'screenshot') {
+    const currentPage = await readTab(tab.id, 0)
+    requireSafeCaptureUrl(currentPage?.url, 'screenshot')
     // Check before the user drags, then wait for the overlay's message.
     await checkWorkspace({ apiUrl: context.apiUrl, session: context.session, workspaceId: context.workspaceId, onSession: saveSession })
     await chrome.storage.session.set({ cropJob: { note: request.note ?? '', tags: request.tags ?? [], tabId: tab.id, windowId: tab.windowId, workspaceId: context.workspaceId, at: Date.now() } })
@@ -256,8 +264,11 @@ async function clip(request) {
   let mode = request.mode
   let notice = null
   if (mode === 'link') {
-    if (!request.linkUrl) throw new Error('No link to clip.')
-    page = { ...page, title: page.linkText || request.linkUrl, url: request.linkUrl, description: `Linked from ${page.title}`, selection: '', selectionNodes: [] }
+    const safeLinkUrl = requireSafeCaptureUrl(request.linkUrl, 'link')
+    page = { ...page, title: page.linkText || safeLinkUrl, url: safeLinkUrl, description: `Linked from ${page.title}`, selection: '', selectionNodes: [] }
+  } else {
+    const safePageUrl = requireSafeCaptureUrl(page?.url, mode)
+    page = { ...page, url: safePageUrl }
   }
   if (mode === 'selection' && !page.selection?.trim()) {
     if (!request.selectionText?.trim()) throw new Error('Select text on the page before using Clip selection.')
