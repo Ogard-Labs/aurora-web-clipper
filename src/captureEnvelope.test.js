@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createDecipheriv, createPrivateKey, createPublicKey, diffieHellman, hkdfSync } from 'node:crypto'
 import test from 'node:test'
-import { captureEnvelopeVersionFor, openCaptureEnvelope, sealCapturePayload } from './captureEnvelope.js'
+import { captureEnvelopeVersionFor, openCaptureEnvelope, sealCapturePayload, validateCapturePayload } from './captureEnvelope.js'
 import { CAPTURE_ENVELOPE_V2_VECTOR as vector } from './captureEnvelopeV2.vector.js'
 import { ml_kem768 } from './vendor/noble/post-quantum/ml-kem.js'
 
@@ -154,4 +154,115 @@ test('the envelope version follows the capture key: 2 with an ML-KEM half, 1 onl
   assert.throws(() => captureEnvelopeVersionFor({ generation: 3, envelopeVersion: 2, publicKey }), /CAPTURE_KEM_KEY_REQUIRED/)
   assert.throws(() => captureEnvelopeVersionFor({ generation: 3, envelopeVersion: 2, publicKey, kemPublicKey: 'AAAA' }), /CAPTURE_KEM_KEY_INVALID/)
   assert.throws(() => captureEnvelopeVersionFor({ generation: 3, envelopeVersion: 2, publicKey, kemPublicKey: `${kemPublicKey.slice(1)}!` }), /CAPTURE_KEM_KEY_INVALID/)
+})
+
+test('validateCapturePayload accepts safe link marks inside TipTap content and rejects unsafe or malformed link marks', async () => {
+  const safeContent = {
+    type: 'doc',
+    content: [
+      {
+        type: 'blockquote',
+        content: [
+          {
+            type: 'bulletList',
+            content: [
+              {
+                type: 'listItem',
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      { type: 'text', text: 'Web', marks: [{ type: 'bold' }, { type: 'link', attrs: { href: 'https://aurora.ink/docs', target: '_blank', rel: 'noopener noreferrer' } }] },
+                      { type: 'text', text: 'Mail', marks: [{ type: 'link', attrs: { href: 'mailto:security@aurora.ink', target: '_blank', rel: 'noopener noreferrer' } }] },
+                      { type: 'text', text: 'Tel', marks: [{ type: 'link', attrs: { href: 'tel:+4712345678', target: '_blank', rel: 'noopener noreferrer' } }] },
+                      { type: 'text', text: 'Http', marks: [{ type: 'link', attrs: { href: 'http://example.com/a', target: '_blank', rel: 'noopener noreferrer' } }] },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+  const validWithLinks = { ...payload, objectType: 'page', content: safeContent }
+  assert.equal(validateCapturePayload(validWithLinks), validWithLinks)
+
+  const recipient = await keypair()
+  const sealed = await sealCapturePayload(validWithLinks, recipient.publicKey, context)
+  assert.deepEqual(await openCaptureEnvelope(sealed, recipient.privateKey, context), validWithLinks)
+
+  const unsafeHrefs = [
+    'javascript:alert(document.domain)',
+    'JAVASCRIPT:alert(1)',
+    'java\t\nscript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+    'blob:https://aurora.ink/123',
+    'custom:payload',
+    '/relative/path',
+    '#anchor',
+    '',
+    '   ',
+    ' https://aurora.ink ',
+    'https://aurora.ink/\u0000bad',
+    null,
+    123,
+  ]
+
+  for (const badHref of unsafeHrefs) {
+    const nestedBadContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'blockquote',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                {
+                  type: 'text',
+                  text: 'Click me',
+                  marks: [{ type: 'bold' }, { type: 'link', attrs: { href: badHref, target: '_blank' } }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const badPayload = { ...payload, objectType: 'page', content: nestedBadContent }
+    assert.throws(() => validateCapturePayload(badPayload), /CAPTURE_CONTENT_INVALID/, `expected href=${JSON.stringify(badHref)} to fail`)
+    await assert.rejects(() => sealCapturePayload(badPayload, recipient.publicKey, context), /CAPTURE_CONTENT_INVALID/)
+  }
+
+  // Missing attrs on a link mark or malformed marks/content arrays are rejected too.
+  assert.throws(
+    () => validateCapturePayload({
+      ...payload,
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x', marks: [{ type: 'link' }] }] }] },
+    }),
+    /CAPTURE_CONTENT_INVALID/,
+  )
+  assert.throws(
+    () => validateCapturePayload({
+      ...payload,
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x', marks: 'not-an-array' }] }] },
+    }),
+    /CAPTURE_CONTENT_INVALID/,
+  )
+
+  for (const badSourceUrl of [
+    'javascript:alert(document.domain)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+    'custom:payload',
+    'mailto:help@aurora.ink',
+    ' https://aurora.ink ',
+  ]) {
+    assert.throws(() => validateCapturePayload({ ...payload, sourceUrl: badSourceUrl }), /CAPTURE_URL_INVALID/)
+  }
 })

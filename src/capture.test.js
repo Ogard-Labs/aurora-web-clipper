@@ -223,11 +223,88 @@ test('selectionContent and article clipContent drop unsafe link schemes while ke
     { type: 'text', text: ' ' },
     { type: 'text', text: 'bad-data' },
     { type: 'text', text: ' ' },
-    { type: 'text', text: 'good-rel', marks: [{ type: 'link', attrs: { href: 'https://example.com/safe', target: '_blank' } }] },
+    { type: 'text', text: 'good-rel', marks: [{ type: 'link', attrs: { href: 'https://example.com/safe', target: '_blank', rel: 'noopener noreferrer' } }] },
     { type: 'text', text: ' ' },
-    { type: 'text', text: 'good-mail', marks: [{ type: 'link', attrs: { href: 'mailto:help@aurora.ink', target: '_blank' } }] },
+    { type: 'text', text: 'good-mail', marks: [{ type: 'link', attrs: { href: 'mailto:help@aurora.ink', target: '_blank', rel: 'noopener noreferrer' } }] },
   ])
 
   const art = clipContent({ mode: 'article', page: { ...page, article: { title: 'T', byline: '', nodes: [paragraph] } }, note: '' })
   assert.deepEqual(art.content[1].content, sel.content[1].content[0].content)
+})
+
+const UNSAFE_CAPTURE_URLS = [
+  'javascript:alert(document.domain)',
+  'JAVASCRIPT:alert(1)',
+  'java\t\nscript:alert(1)',
+  'data:text/html,<script>alert(1)</script>',
+  'vbscript:msgbox(1)',
+  'file:///etc/passwd',
+  'blob:https://example.com/550e8400-e29b-41d4-a716-446655440000',
+  'custom:payload',
+  'mailto:help@aurora.ink',
+  'tel:+4712345678',
+  '',
+]
+
+test('clipContent never emits a Source link mark when page.url is not http(s)', () => {
+  for (const unsafeUrl of UNSAFE_CAPTURE_URLS) {
+    const unsafePage = {
+      ...page,
+      url: unsafeUrl,
+      article: { title: 'Article', byline: '', nodes: [{ nodeType: 1, tagName: 'P', attributes: {}, childNodes: [{ nodeType: 1, tagName: 'A', attributes: { href: '/rel' }, childNodes: [{ nodeType: 3, textContent: 'rel' }] }] }] },
+    }
+    for (const doc of [
+      clipContent({ mode: 'selection', page: unsafePage, note: 'note' }),
+      clipContent({ mode: 'article', page: unsafePage, note: '' }),
+      clipContent({ mode: 'image', page: unsafePage, note: '', imageSrc: 'https://api.aurora.ink/img.png' }),
+      clipContent({ mode: 'page', page: unsafePage, note: 'note' }),
+      clipContent({ mode: 'link', page: unsafePage, note: 'note' }),
+    ]) {
+      const serialized = JSON.stringify(doc)
+      assert.equal(serialized.includes('"type":"link"'), false, `expected no link marks for url=${unsafeUrl}, got ${serialized}`)
+      assert.equal(serialized.includes('Source: '), false, `expected no Source block for url=${unsafeUrl}`)
+    }
+  }
+})
+
+test('quickCapture and encryptedCapture reject non-http(s) page.url across all modes without network writes', async () => {
+  const image = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
+  for (const unsafeUrl of UNSAFE_CAPTURE_URLS) {
+    for (const mode of ['page', 'link', 'selection', 'article', 'screenshot', 'image']) {
+      const api = stubApi(plain)
+      await assert.rejects(
+        quickCapture({
+          apiUrl: 'https://api.aurora.ink',
+          session,
+          workspaceId: 'ws_1',
+          mode,
+          page: { ...page, url: unsafeUrl },
+          note: 'check',
+          image: mode === 'screenshot' || mode === 'image' ? image : null,
+          fetchImpl: api.fetchImpl,
+        }),
+        (error) => error instanceof CaptureBlockedError && error.code === 'UNSUPPORTED_URL_SCHEME',
+      )
+      assert.deepEqual(api.calls, [], `expected zero API calls for quickCapture mode=${mode} url=${unsafeUrl}`)
+    }
+
+    for (const mode of ['page', 'link', 'selection', 'article']) {
+      let storageRead = false
+      const storage = { async get() { storageRead = true; return { clipperSettings: null } } }
+      await assert.rejects(
+        encryptedCapture({
+          storage,
+          apiUrl: 'https://api.aurora.ink',
+          credentials: { clientId: 'client000000001' },
+          authorization: { captureKey: { generation: 1, publicKey: 'unused' } },
+          workspaceId: 'workspace000001',
+          mode,
+          page: { ...page, url: unsafeUrl },
+          note: 'check',
+        }),
+        (error) => error instanceof CaptureBlockedError && error.code === 'UNSUPPORTED_URL_SCHEME',
+      )
+      assert.equal(storageRead, false, `expected encryptedCapture to reject before reading storage for mode=${mode} url=${unsafeUrl}`)
+    }
+  }
 })
