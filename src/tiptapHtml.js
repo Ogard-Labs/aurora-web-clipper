@@ -1,5 +1,6 @@
 const TEXT_NODE = 3
 const ELEMENT_NODE = 1
+const SAFE_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:'])
 
 const BLOCK_TAGS = new Set([
   'ARTICLE',
@@ -138,10 +139,10 @@ function inlineNodes(node, marks = [], context) {
     return inlineNodesFromChildren(node.childNodes, addMark(marks, { type: 'italic' }), context)
   }
   if (tagName === 'A') {
-    const href = node.getAttribute?.('href')?.trim()
+    const safeHref = resolveSafeHref(node.getAttribute?.('href'), context)
     return inlineNodesFromChildren(
       node.childNodes,
-      href ? addMark(marks, { type: 'link', attrs: { href: resolveHref(href, context), target: '_blank' } }) : marks,
+      safeHref ? addMark(marks, { type: 'link', attrs: { href: safeHref, target: '_blank' } }) : marks,
       context,
     )
   }
@@ -200,11 +201,39 @@ function toArray(nodes) {
   return Array.from(nodes ?? [])
 }
 
-function resolveHref(href, context) {
-  if (!context?.baseUrl) return href
+function resolveSafeBaseUrl(baseUrl) {
+  if (typeof baseUrl !== 'string' || !baseUrl.trim()) return null
   try {
-    return new URL(href, context.baseUrl).href
+    const parsed = new URL(baseUrl)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null
   } catch {
-    return href
+    return null
+  }
+}
+
+function resolveSafeHref(rawHref, context) {
+  if (typeof rawHref !== 'string') return null
+  const trimmed = rawHref.trim()
+  if (!trimmed) return null
+
+  const base = resolveSafeBaseUrl(context?.baseUrl)
+  try {
+    const resolved = base ? new URL(trimmed, base) : new URL(trimmed)
+    if (!SAFE_LINK_PROTOCOLS.has(resolved.protocol)) return null
+    if (
+      !base &&
+      (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
+      !resolved.username &&
+      !resolved.password &&
+      resolved.pathname === '/' &&
+      !resolved.search &&
+      !resolved.hash &&
+      !trimmed.endsWith('/')
+    ) {
+      return resolved.origin
+    }
+    return resolved.href
+  } catch {
+    return null
   }
 }
