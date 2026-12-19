@@ -10,14 +10,6 @@ on:
         description: Existing release tag to package or publish (vX.Y.Z; empty = current tag ref)
         required: false
         default: ""
-      publish_type:
-        description: Chrome Web Store publish mode after review
-        required: false
-        type: choice
-        options:
-          - DEFAULT_PUBLISH
-          - STAGED_PUBLISH
-        default: DEFAULT_PUBLISH
       upload_only:
         description: Upload to Chrome Web Store without submitting for review
         required: false
@@ -109,6 +101,7 @@ jobs:
   publish-chrome-web-store:
     name: publish chrome web store
     needs: release
+    concurrency: chrome-web-store-write
     runs-on: ubuntu-latest
     environment:
       name: chrome-web-store
@@ -181,7 +174,7 @@ jobs:
           CWS_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
           CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
           CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
-          CWS_PUBLISH_TYPE: ${{ inputs.publish_type || 'DEFAULT_PUBLISH' }}
+          CWS_PUBLISH_TYPE: STAGED_PUBLISH
           CWS_UPLOAD_ONLY: ${{ inputs.upload_only && 'true' || 'false' }}
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
           STORE_ASSET_NAME: ${{ needs.release.outputs.store_asset_name }}

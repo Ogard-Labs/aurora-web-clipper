@@ -3,7 +3,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 
 export const CHROME_WEB_STORE_API_BASE = 'https://chromewebstore.googleapis.com'
-export const VALID_PUBLISH_TYPES = new Set(['DEFAULT_PUBLISH', 'STAGED_PUBLISH'])
 
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/
 const DEFAULT_POLL_INTERVAL_MS = 5_000
@@ -32,7 +31,7 @@ async function readJsonResponse(response, accessToken) {
 }
 
 /**
- * Validate inputs and upload (plus optionally publish) a Chrome Web Store ZIP
+ * Validate inputs and upload (optionally submit for staged review) a Chrome Web Store ZIP
  * using Chrome Web Store API v2. Handles asynchronous `IN_PROGRESS` uploads by
  * polling `:fetchStatus` until `lastAsyncUploadState` reaches a terminal state.
  */
@@ -42,7 +41,7 @@ export async function publishToChromeWebStore({
   accessToken,
   zipBytes,
   expectedVersion = '',
-  publishType = 'DEFAULT_PUBLISH',
+  publishType = 'STAGED_PUBLISH',
   uploadOnly = false,
   apiBase = CHROME_WEB_STORE_API_BASE,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
@@ -61,8 +60,8 @@ export async function publishToChromeWebStore({
     throw new Error(`Invalid Chrome Web Store extension ID: ${JSON.stringify(itemId)}`)
   }
   if (!trimmedToken) throw new Error('Missing Chrome Web Store OAuth access token.')
-  if (!VALID_PUBLISH_TYPES.has(publishType)) {
-    throw new Error(`Invalid publishType ${JSON.stringify(publishType)}; expected DEFAULT_PUBLISH or STAGED_PUBLISH.`)
+  if (publishType !== 'STAGED_PUBLISH') {
+    throw new Error('Upload can only submit for staged review.')
   }
   if (!(zipBytes instanceof Uint8Array) || zipBytes.byteLength === 0) {
     throw new Error('Store ZIP package is empty or missing.')
@@ -114,7 +113,7 @@ export async function publishToChromeWebStore({
       itemId: trimmedItem,
       crxVersion: crxVersion ?? (trimmedVersion || null),
       uploadState,
-      published: false,
+      submitted: false,
       state: null,
     }
   }
@@ -133,7 +132,7 @@ export async function publishToChromeWebStore({
     itemId: trimmedItem,
     crxVersion: crxVersion ?? (trimmedVersion || null),
     uploadState,
-    published: true,
+    submitted: true,
     publishType,
     state: typeof published.state === 'string' ? published.state : null,
   }
@@ -153,7 +152,7 @@ async function main() {
     accessToken: process.env.CWS_ACCESS_TOKEN,
     zipBytes,
     expectedVersion: process.env.RELEASE_VERSION ?? '',
-    publishType: process.env.CWS_PUBLISH_TYPE || 'DEFAULT_PUBLISH',
+    publishType: process.env.CWS_PUBLISH_TYPE || 'STAGED_PUBLISH',
     uploadOnly: process.env.CWS_UPLOAD_ONLY === 'true',
   })
 

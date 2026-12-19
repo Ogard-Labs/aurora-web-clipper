@@ -5,7 +5,7 @@ const sites = new Set(['https://app.aurora.ink', 'https://app.auroradocs.eu', 'h
 export function registerWebConnect(runtime = chrome.runtime) {
   runtime.onMessageExternal.addListener((message, sender, respond) => {
     if (message?.type === 'aurora.clipper.status' && sender.frameId === 0 && sites.has(sender.origin)) {
-      respond({ installed: true })
+      respond({ installed: true, version: runtime.getManifest().version })
     }
   })
 }

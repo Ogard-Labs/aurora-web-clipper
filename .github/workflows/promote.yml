@@ -1,0 +1,60 @@
+name: Publish approved Web Clipper
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Staged Web Clipper tag (vX.Y.Z)
+        required: true
+        type: string
+      aurora_commit:
+        description: Full commit of the verified Aurora production web deployment
+        required: true
+        type: string
+
+      api_commit:
+        description: Verified production API commit if deployed separately (full SHA)
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  promote:
+    if: github.repository == 'Ogard-Labs/aurora-web-clipper' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: chrome-web-store
+    concurrency: chrome-web-store-write
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Require publishing to be enabled
+        env:
+          ENABLED: ${{ vars.CWS_ENABLED }}
+        run: test "$ENABLED" = true
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        id: auth
+        with:
+          workload_identity_provider: ${{ vars.CWS_WIF_PROVIDER }}
+          service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          create_credentials_file: false
+      - name: Check production, mirror and staged revision before promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          AURORA_COMMIT: ${{ inputs.aurora_commit }}
+          API_COMMIT: ${{ inputs.api_commit || inputs.aurora_commit }}
+          CWS_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
+        run: node scripts/release-health.mjs promote

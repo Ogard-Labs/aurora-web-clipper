@@ -3,10 +3,10 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { CLIPPER_EXTENSION_ID, extensionIdFromKey, validateManifest } from '../scripts/validate.mjs'
 
-test('package and manifest versions are both the standalone 0.5.1 release', async () => {
+test('package and manifest versions are the same standalone release', async () => {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '0.5.1')
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/)
   assert.equal(manifest.version, pkg.version)
 })
 

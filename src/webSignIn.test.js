@@ -31,13 +31,13 @@ async function start(saveSession = async () => {}) {
 }
 
 test('installation replies reveal no connection state and only reach Aurora top frames', () => {
-  const runtime = { onMessageExternal: event() }
+  const runtime = { onMessageExternal: event(), getManifest: () => ({ version: '1.2.3' }) }
   registerWebConnect(runtime)
   const replies = []
   for (const sender of [app, { ...app, origin: 'https://app.aurora.ink.example' }, { ...app, frameId: 2 }]) {
     runtime.onMessageExternal.emit({ type: 'aurora.clipper.status' }, sender, r => replies.push(r))
   }
-  assert.deepEqual(replies, [{ installed: true }])
+  assert.deepEqual(replies, [{ installed: true, version: '1.2.3' }])
 })
 
 test('only the initiating tab can complete a sign-in, once, without web cookies', async () => {
