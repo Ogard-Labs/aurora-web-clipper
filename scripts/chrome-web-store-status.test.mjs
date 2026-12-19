@@ -65,7 +65,8 @@ test('rejects unexpected metadata, credentials and API errors without printing r
 test('manual and scheduled checks stay on main, avoid deployments and suppress repeated annotations', async () => {
   const workflow = await readFile(new URL('../.github/workflows/chrome-web-store-status.yml', import.meta.url), 'utf8')
   assert.match(workflow, /workflow_dispatch:/)
-  assert.match(workflow, /schedule:/)
+  // A single late or dropped trigger must not consume the entire six-hour window.
+  assert.match(workflow, /schedule:\s*- cron: '23 \*\/2 \* \* \*'/)
   assert.match(workflow, /github.ref == 'refs\/heads\/main'/)
   assert.match(workflow, /name: chrome-web-store\s+deployment: false/)
   assert.match(workflow, /access_token_scopes: https:\/\/www.googleapis.com\/auth\/chromewebstore\.readonly\n/)
