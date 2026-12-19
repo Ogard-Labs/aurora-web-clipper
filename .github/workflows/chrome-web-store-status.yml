@@ -2,8 +2,9 @@ name: Chrome Web Store status
 
 on:
   workflow_dispatch:
+  # Allow three opportunities per six-hour monitoring window if GitHub delays a run.
   schedule:
-    - cron: '23 */6 * * *'
+    - cron: '23 */2 * * *'
 
 permissions: {}
 

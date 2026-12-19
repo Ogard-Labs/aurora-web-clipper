@@ -160,8 +160,14 @@ and calls only [GET fetchStatus](https://developer.chrome.com/docs/webstore/api/
 on the store. It never uploads, submits or publishes. A successful check
 does not establish that the separate write path works.
 
-The check also runs at 00:23, 06:23, 12:23 and 18:23 UTC on `main`. Each run
-summarizes the submitted and published revisions separately. The report job
+The workflow requests a check on `main` at minute 23 of every even UTC hour.
+This gives each six-hour monitoring window three opportunities to get a result.
+[GitHub can delay or drop scheduled events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+Use the latest completed check's timestamp and result to judge freshness.
+If the last successful result is six hours old, check for review decisions
+by email and use the manual check above if you need a fresh result.
+
+Each run summarizes the submitted and published revisions separately. The report job
 name is `Store status · <state> · vX.Y.Z · <alignment>`. Use
 `gh run view <run-id> --json jobs --jq '.jobs[].name'` to read it. The tag
 comes from the latest stable GitHub release. The state describes the most
