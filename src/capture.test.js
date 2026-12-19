@@ -198,3 +198,36 @@ test('selectionContent keeps lists from the page node snapshot', () => {
   assert.equal(content.content[1].content[0].type, 'bulletList')
   assert.equal(content.content[1].content[0].content.length, 2)
 })
+
+test('selectionContent and article clipContent drop unsafe link schemes while keeping link text and safe links', () => {
+  const link = (href, label) => ({ nodeType: 1, tagName: 'A', attributes: { href }, childNodes: [{ nodeType: 3, textContent: label }] })
+  const space = () => ({ nodeType: 3, textContent: ' ' })
+  const paragraph = {
+    nodeType: 1,
+    tagName: 'P',
+    attributes: {},
+    childNodes: [
+      link('JAVASCRIPT:alert(1)', 'bad-js'),
+      space(),
+      link('data:text/html,<script>alert(1)</script>', 'bad-data'),
+      space(),
+      link('/safe', 'good-rel'),
+      space(),
+      link('mailto:help@aurora.ink', 'good-mail'),
+    ],
+  }
+
+  const sel = selectionContent({ ...page, selectionNodes: [paragraph] })
+  assert.deepEqual(sel.content[1].content[0].content, [
+    { type: 'text', text: 'bad-js' },
+    { type: 'text', text: ' ' },
+    { type: 'text', text: 'bad-data' },
+    { type: 'text', text: ' ' },
+    { type: 'text', text: 'good-rel', marks: [{ type: 'link', attrs: { href: 'https://example.com/safe', target: '_blank' } }] },
+    { type: 'text', text: ' ' },
+    { type: 'text', text: 'good-mail', marks: [{ type: 'link', attrs: { href: 'mailto:help@aurora.ink', target: '_blank' } }] },
+  ])
+
+  const art = clipContent({ mode: 'article', page: { ...page, article: { title: 'T', byline: '', nodes: [paragraph] } }, note: '' })
+  assert.deepEqual(art.content[1].content, sel.content[1].content[0].content)
+})

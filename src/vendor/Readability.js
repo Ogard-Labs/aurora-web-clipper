@@ -475,9 +475,11 @@ Readability.prototype = {
     this._forEachNode(links, function (link) {
       var href = link.getAttribute("href");
       if (href) {
-        // Remove links with javascript: URIs, since
-        // they won't work after scripts have been removed from the page.
-        if (href.indexOf("javascript:") === 0) {
+        // Remove links with unsafe URI schemes (javascript:, data:, vbscript:),
+        // ignoring leading whitespace and ASCII control characters.
+        // Modified from upstream @mozilla/readability 0.6.0 to harden URL-scheme filtering.
+        var normalizedHref = href.replace(/[\u0000-\u001f\u007f]+/g, "");
+        if (/^\s*(?:javascript|data|vbscript):/i.test(normalizedHref)) {
           // if the link only contains simple text content, it can be converted to a text node
           if (
             link.childNodes.length === 1 &&
