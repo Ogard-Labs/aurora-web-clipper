@@ -2,7 +2,7 @@ import { createRecordWithSession, listWorkspacesWithSession, requestWithSession 
 import { ClipperApiError, asEndedPairing, createClipperApi, forgetClipperTokens } from './clipperApi.js'
 import { ClipperDisconnectedError, ClipperRetryGoneError, RETRY_MAX_AGE_DAYS, createClipperState, retryFitsPairing, sameApiUrl } from './clipperState.js'
 import { captureEnvelopeVersionFor, sealCapturePayload } from './captureEnvelope.js'
-import { htmlNodesToBlocks } from './tiptapHtml.js'
+import { htmlNodesToBlocks, resolveSafeHttpUrl } from './tiptapHtml.js'
 
 // The capture service runs in the background worker, so the popup, the
 // right-click menu and the shortcut all save clips the same way.
@@ -14,6 +14,8 @@ export const RASTER_TYPES = new Map([['image/png', 'png'], ['image/jpeg', 'jpg']
 export const TAGS_NOT_SEALED_NOTICE = "Tags were left out: encrypted clips can't carry tags yet."
 export const NO_ARTICLE_NOTICE = "Couldn't find the article text, so the link was saved."
 export const UNUSABLE_CAPTURE_KEY_MESSAGE = "AuroraCloud sent a capture key this clipper can't use, so the clip was not sent."
+export const UNSUPPORTED_PAGE_URL_MESSAGE = 'Only http and https pages can be clipped to Aurora.'
+export const UNSUPPORTED_LINK_URL_MESSAGE = 'Only http and https links can be clipped to Aurora.'
 const UNUSABLE_CAPTURE_KEY_ERRORS = new Set(['CAPTURE_KEM_KEY_REQUIRED', 'CAPTURE_KEM_KEY_INVALID'])
 const IMAGE_MODES = new Set(['screenshot', 'image'])
 
@@ -33,6 +35,17 @@ export class CaptureBlockedError extends Error {
     this.name = 'CaptureBlockedError'
     this.code = code
   }
+}
+
+export function requireSafeCaptureUrl(rawUrl, mode = 'page') {
+  const safeUrl = resolveSafeHttpUrl(rawUrl)
+  if (!safeUrl) {
+    throw new CaptureBlockedError(
+      mode === 'link' ? UNSUPPORTED_LINK_URL_MESSAGE : UNSUPPORTED_PAGE_URL_MESSAGE,
+      'UNSUPPORTED_URL_SCHEME',
+    )
+  }
+  return safeUrl
 }
 
 export function objectTypeFor(mode) {
@@ -200,7 +213,15 @@ function noteBlocks(note) {
 }
 
 function sourceBlock(url) {
-  return { type: 'paragraph', content: [{ type: 'text', text: 'Source: ' }, { type: 'text', text: url, marks: [{ type: 'link', attrs: { href: url, target: '_blank' } }] }] }
+  const safeUrl = resolveSafeHttpUrl(url)
+  if (!safeUrl) return null
+  return {
+    type: 'paragraph',
+    content: [
+      { type: 'text', text: 'Source: ' },
+      { type: 'text', text: safeUrl, marks: [{ type: 'link', attrs: { href: safeUrl, target: '_blank', rel: 'noopener noreferrer' } }] },
+    ],
+  }
 }
 
 function heading(text) {
@@ -211,19 +232,22 @@ function heading(text) {
 // add beyond the properties (a page or link with no note).
 export function clipContent({ mode, page, note, imageSrc }) {
   const notes = noteBlocks(note)
+  const safeUrl = resolveSafeHttpUrl(page?.url)
+  const source = sourceBlock(safeUrl)
+  const trailingSource = source ? [source] : []
   if (mode === 'selection') {
-    const blocks = blocksFrom(page.selectionNodes, page.url)
+    const blocks = blocksFrom(page.selectionNodes, safeUrl)
     const quote = blocks.length ? blocks : [{ type: 'paragraph', content: [{ type: 'text', text: page.selection.trim() }] }]
-    return { type: 'doc', content: [...notes, heading(page.title), { type: 'blockquote', content: quote }, sourceBlock(page.url)] }
+    return { type: 'doc', content: [...notes, heading(page.title), { type: 'blockquote', content: quote }, ...trailingSource] }
   }
   if (mode === 'article') {
     const byline = page.article.byline ? [{ type: 'paragraph', content: [{ type: 'text', text: page.article.byline, marks: [{ type: 'italic' }] }] }] : []
-    return { type: 'doc', content: [...notes, heading(page.article.title || page.title), ...byline, ...blocksFrom(page.article.nodes, page.url), sourceBlock(page.url)] }
+    return { type: 'doc', content: [...notes, heading(page.article.title || page.title), ...byline, ...blocksFrom(page.article.nodes, safeUrl), ...trailingSource] }
   }
   if (IMAGE_MODES.has(mode)) {
-    return { type: 'doc', content: [...notes, { type: 'image', attrs: { src: imageSrc, alt: page.title || null } }, sourceBlock(page.url)] }
+    return { type: 'doc', content: [...notes, { type: 'image', attrs: { src: imageSrc, alt: page.title || null } }, ...trailingSource] }
   }
-  return notes.length ? { type: 'doc', content: [...notes, sourceBlock(page.url)] } : null
+  return notes.length ? { type: 'doc', content: [...notes, ...trailingSource] } : null
 }
 
 export function selectionContent(page, note) {
@@ -285,6 +309,9 @@ export async function checkWorkspace({ apiUrl, session, workspaceId, onSession =
 }
 
 export async function quickCapture({ apiUrl, session, workspaceId, mode, page, note = '', tags = [], image = null, onSession = async () => {}, fetchImpl = fetch }) {
+  const safeUrl = requireSafeCaptureUrl(page?.url, mode)
+  const safePage = { ...page, url: safeUrl }
+  if (IMAGE_MODES.has(mode) && !image) throw new Error('No image to save.')
   let current = await checkWorkspace({ apiUrl, session, workspaceId, onSession, fetchImpl })
   const create = async (collection, body) => {
     const result = await createRecordWithSession({ apiUrl, session: current, collection, body, onSession, fetchImpl })
@@ -293,11 +320,10 @@ export async function quickCapture({ apiUrl, session, workspaceId, mode, page, n
   }
   const property = (objectId, key, valueType, values) => create('object_properties', { object_id: objectId, key, value_type: valueType, ...values })
 
-  if (IMAGE_MODES.has(mode) && !image) throw new Error('No image to save.')
-  const object = await create('objects', { workspace_id: workspaceId, type: objectTypeFor(mode), title: clipTitle(mode, page), icon: null, is_deleted: false, is_template: false, format_version: 1 })
+  const object = await create('objects', { workspace_id: workspaceId, type: objectTypeFor(mode), title: clipTitle(mode, safePage), icon: null, is_deleted: false, is_template: false, format_version: 1 })
   await property(object.id, 'inbox', 'boolean', { value_bool: true })
-  await property(object.id, 'source_url', 'url', { value_text: page.url })
-  if (page.description) await property(object.id, 'description', 'text', { value_text: page.description })
+  await property(object.id, 'source_url', 'url', { value_text: safeUrl })
+  if (safePage.description) await property(object.id, 'description', 'text', { value_text: safePage.description })
   const tagList = parseTags(tags)
   if (tagList.length) await property(object.id, 'tags', 'text', { value_text: tagList.join(',') })
 
@@ -309,7 +335,7 @@ export async function quickCapture({ apiUrl, session, workspaceId, mode, page, n
     form.append('workspace_id', workspaceId)
     form.append('object_id', object.id)
     form.append('folder', 'clipper')
-    form.append('original_url', page.url)
+    form.append('original_url', safeUrl)
     form.append('size_bytes', String(image.size))
     form.append('file', image, `aurora-${mode}-${Date.now()}.${extension}`)
     const uploaded = await requestWithSession({ apiUrl, session: current, path: '/api/collections/images/records', method: 'POST', form, onSession, fetchImpl })
@@ -317,7 +343,7 @@ export async function quickCapture({ apiUrl, session, workspaceId, mode, page, n
     imageSrc = imageSrcFor(apiUrl, workspaceId, uploaded.payload)
   }
 
-  const content = clipContent({ mode, page, note, imageSrc })
+  const content = clipContent({ mode, page: safePage, note, imageSrc })
   if (content) await create('content', { object_id: object.id, content_json: content })
   return { objectId: object.id, session: current }
 }
@@ -394,6 +420,8 @@ async function sealToCaptureKey(payload, captureKey, context) {
 // suggests Retry pending capture only for a refused clip that waits.
 export async function encryptedCapture({ storage, apiUrl, credentials, authorization, workspaceId, mode, page, note = '', tags = [], fetchImpl = fetch, onWaiting = () => {} }) {
   if (IMAGE_MODES.has(mode)) throw new CaptureBlockedError("Screenshots aren't available for encrypted workspaces yet.", 'IMAGE_ENCRYPTED')
+  const safeUrl = requireSafeCaptureUrl(page?.url, mode)
+  const safePage = { ...page, url: safeUrl }
   // The capture token goes only to the AuroraCloud this browser was paired
   // with, never to another API URL set in Connection settings since; that
   // server's refusal would also end a pairing that is still good.
@@ -402,7 +430,7 @@ export async function encryptedCapture({ storage, apiUrl, credentials, authoriza
     throw new CaptureBlockedError(`Encrypted capture in this browser is paired with ${clipperSettings.apiUrl}. Set that API URL again in Connection settings to clip into this workspace.`, 'PAIRED_WITH_OTHER_API')
   }
   const captureId = generateId()
-  const payload = { version: 1, captureId, objectId: generateId(), objectType: objectTypeFor(mode), title: clipTitle(mode, page), sourceUrl: page.url, description: page.description || null, inbox: true, content: clipContent({ mode, page, note }), capturedAt: new Date().toISOString() }
+  const payload = { version: 1, captureId, objectId: generateId(), objectType: objectTypeFor(mode), title: clipTitle(mode, safePage), sourceUrl: safeUrl, description: safePage.description || null, inbox: true, content: clipContent({ mode, page: safePage, note }), capturedAt: new Date().toISOString() }
   let context = { workspaceId, captureId, clientId: credentials.clientId, generation: authorization.captureKey.generation }
   const { state, api } = scopedApi({ storage, apiUrl, credentials, workspaceId, fetchImpl })
   const submit = async (current) => {

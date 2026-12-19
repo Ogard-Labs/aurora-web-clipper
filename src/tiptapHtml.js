@@ -142,7 +142,7 @@ function inlineNodes(node, marks = [], context) {
     const safeHref = resolveSafeHref(node.getAttribute?.('href'), context)
     return inlineNodesFromChildren(
       node.childNodes,
-      safeHref ? addMark(marks, { type: 'link', attrs: { href: safeHref, target: '_blank' } }) : marks,
+      safeHref ? addMark(marks, { type: 'link', attrs: { href: safeHref, target: '_blank', rel: 'noopener noreferrer' } }) : marks,
       context,
     )
   }
@@ -201,17 +201,40 @@ function toArray(nodes) {
   return Array.from(nodes ?? [])
 }
 
-function resolveSafeBaseUrl(baseUrl) {
-  if (typeof baseUrl !== 'string' || !baseUrl.trim()) return null
+function formatNormalizedUrl(parsed, trimmed) {
+  if (
+    (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+    !parsed.username &&
+    !parsed.password &&
+    parsed.pathname === '/' &&
+    !parsed.search &&
+    !parsed.hash &&
+    !trimmed.endsWith('/')
+  ) {
+    return parsed.origin
+  }
+  return parsed.href
+}
+
+export function resolveSafeHttpUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
   try {
-    const parsed = new URL(baseUrl)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return formatNormalizedUrl(parsed, trimmed)
   } catch {
     return null
   }
 }
 
-function resolveSafeHref(rawHref, context) {
+function resolveSafeBaseUrl(baseUrl) {
+  const safeUrl = resolveSafeHttpUrl(baseUrl)
+  return safeUrl ? new URL(safeUrl) : null
+}
+
+export function resolveSafeHref(rawHref, context = null) {
   if (typeof rawHref !== 'string') return null
   const trimmed = rawHref.trim()
   if (!trimmed) return null
@@ -220,18 +243,7 @@ function resolveSafeHref(rawHref, context) {
   try {
     const resolved = base ? new URL(trimmed, base) : new URL(trimmed)
     if (!SAFE_LINK_PROTOCOLS.has(resolved.protocol)) return null
-    if (
-      !base &&
-      (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
-      !resolved.username &&
-      !resolved.password &&
-      resolved.pathname === '/' &&
-      !resolved.search &&
-      !resolved.hash &&
-      !trimmed.endsWith('/')
-    ) {
-      return resolved.origin
-    }
+    if (!base) return formatNormalizedUrl(resolved, trimmed)
     return resolved.href
   } catch {
     return null

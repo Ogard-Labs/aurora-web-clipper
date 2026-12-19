@@ -471,15 +471,51 @@ Readability.prototype = {
       return uri;
     }
 
+    var safeBase = null;
+    if (typeof baseURI === "string" && baseURI.trim()) {
+      try {
+        var parsedBase = new URL(baseURI);
+        if (parsedBase.protocol === "http:" || parsedBase.protocol === "https:") {
+          safeBase = parsedBase.href;
+        }
+      } catch (ex) {
+        safeBase = null;
+      }
+    }
+    function resolveSafeLinkUri(rawHref) {
+      var cleaned = String(rawHref).replace(/[\u0000-\u001f\u007f]+/g, "").trim();
+      if (!cleaned) {
+        return null;
+      }
+      if (cleaned.charAt(0) === "#" && (!safeBase || baseURI == documentURI)) {
+        return cleaned;
+      }
+      try {
+        var resolved = safeBase ? new URL(cleaned, safeBase) : new URL(cleaned);
+        var protocol = resolved.protocol;
+        if (
+          protocol === "http:" ||
+          protocol === "https:" ||
+          protocol === "mailto:" ||
+          protocol === "tel:"
+        ) {
+          return resolved.href;
+        }
+      } catch (ex) {
+        return null;
+      }
+      return null;
+    }
+
     var links = this._getAllNodesWithTag(articleContent, ["a"]);
     this._forEachNode(links, function (link) {
       var href = link.getAttribute("href");
-      if (href) {
-        // Remove links with unsafe URI schemes (javascript:, data:, vbscript:),
-        // ignoring leading whitespace and ASCII control characters.
+      if (href !== null && href !== undefined) {
+        // Enforce an explicit safe URI scheme allowlist (http:, https:, mailto:, tel:,
+        // and same-document #hash fragments), stripping ASCII control characters first.
         // Modified from upstream @mozilla/readability 0.6.0 to harden URL-scheme filtering.
-        var normalizedHref = href.replace(/[\u0000-\u001f\u007f]+/g, "");
-        if (/^\s*(?:javascript|data|vbscript):/i.test(normalizedHref)) {
+        var safeHref = resolveSafeLinkUri(href);
+        if (!safeHref) {
           // if the link only contains simple text content, it can be converted to a text node
           if (
             link.childNodes.length === 1 &&
@@ -496,7 +532,7 @@ Readability.prototype = {
             link.parentNode.replaceChild(container, link);
           }
         } else {
-          link.setAttribute("href", toAbsoluteURI(href));
+          link.setAttribute("href", safeHref);
         }
       }
     });
