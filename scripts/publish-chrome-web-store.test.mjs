@@ -5,7 +5,7 @@ import { publishToChromeWebStore } from './publish-chrome-web-store.mjs'
 const VALID_ITEM_ID = 'aknfkfnafcppbgknjbibgpcgfhlpgcme'
 const SAMPLE_ZIP = new Uint8Array([0x50, 0x4b, 0x05, 0x06])
 
-test('uploads and submits for DEFAULT_PUBLISH when upload succeeds synchronously', async () => {
+test('uploads and submits for STAGED_PUBLISH when upload succeeds synchronously', async () => {
   const calls = []
   const result = await publishToChromeWebStore({
     publisherId: 'pub-123',
@@ -29,15 +29,23 @@ test('uploads and submits for DEFAULT_PUBLISH when upload succeeds synchronously
   assert.equal(calls[0].url, `https://chromewebstore.googleapis.com/upload/v2/publishers/pub-123/items/${VALID_ITEM_ID}:upload`)
   assert.equal(calls[0].headers['Content-Type'], 'application/zip')
   assert.equal(calls[1].url, `https://chromewebstore.googleapis.com/v2/publishers/pub-123/items/${VALID_ITEM_ID}:publish`)
-  assert.equal(calls[1].body, JSON.stringify({ publishType: 'DEFAULT_PUBLISH' }))
+  assert.equal(calls[1].body, JSON.stringify({ publishType: 'STAGED_PUBLISH' }))
   assert.deepEqual(result, {
     itemId: VALID_ITEM_ID,
     crxVersion: '0.5.0',
     uploadState: 'SUCCEEDED',
-    published: true,
-    publishType: 'DEFAULT_PUBLISH',
+    submitted: true,
+    publishType: 'STAGED_PUBLISH',
     state: 'PENDING_REVIEW',
   })
+})
+
+test('submission cannot opt into automatic publication', async () => {
+  await assert.rejects(publishToChromeWebStore({
+    publisherId: 'fixture', itemId: VALID_ITEM_ID, accessToken: 'fixture',
+    publishType: 'DEFAULT_PUBLISH', zipBytes: new Uint8Array([1]),
+    fetchImpl: () => assert.fail('unexpected request'),
+  }), /staged review/)
 })
 
 test('polls fetchStatus until async upload succeeds and supports STAGED_PUBLISH', async () => {
@@ -74,7 +82,7 @@ test('polls fetchStatus until async upload succeeds and supports STAGED_PUBLISH'
   })
 
   assert.equal(sleeps, 2)
-  assert.equal(result.published, true)
+  assert.equal(result.submitted, true)
   assert.equal(result.state, 'STAGED')
 })
 
@@ -93,7 +101,7 @@ test('skips publish when uploadOnly is true', async () => {
   })
 
   assert.equal(urls.length, 1)
-  assert.equal(result.published, false)
+  assert.equal(result.submitted, false)
   assert.equal(result.state, null)
 })
 

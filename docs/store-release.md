@@ -2,7 +2,7 @@
 
 Browser auto-updates for Chromium browsers (Chrome, Edge, Brave, Arc, Vivaldi)
 require publishing the extension on the **Chrome Web Store**. Once a user
-installs it from the store, every approved update rolls out automatically.
+installs it from the store, the browser fetches updates after publication.
 
 Tagging a release (`vX.Y.Z`) runs [`.github/workflows/release.yml`](../.github/workflows/release.yml):
 
@@ -14,7 +14,7 @@ Tagging a release (`vX.Y.Z`) runs [`.github/workflows/release.yml`](../.github/w
 2. **`publish-chrome-web-store`** — downloads the verified store ZIP from the
    GitHub Release, exchanges a short-lived GitHub OIDC token for a Google Cloud
    access token (no stored JSON keys), uploads via Chrome Web Store API v2,
-   polls `:fetchStatus` while `IN_PROGRESS`, and submits for publish via
+   polls `:fetchStatus` while `IN_PROGRESS`, and submits for staged review via
    [`scripts/publish-chrome-web-store.mjs`](../scripts/publish-chrome-web-store.mjs).
    Skipped cleanly until `vars.CWS_ENABLED` is `true` in the `chrome-web-store`
    environment.
@@ -184,9 +184,12 @@ and `REJECTED` requires reading the dashboard before resubmission.
 The first scheduled observation and subsequent changes produce a GitHub
 Actions notice or warning. Manual checks always annotate their own result.
 The comparison uses the previous successful scheduled run, so a manual check
-cannot consume an alert. A successful workflow means the check ran, even
-when the review was rejected. Private notification consumers can compare
-report job names across successful scheduled runs. No public issue is created.
+cannot consume an alert. The same read-only workflow runs after release and
+promotion. Its separate verification job fails on a failed upstream run,
+rejection, cancellation, takedown, unknown version or mismatch. It retries a
+lagging download mirror, compares the latest tag, asset and SHA-256 with the
+GitHub release, and hashes the actual unpacked-install ZIP. The status job
+remains readable even if verification fails. No public issue is created.
 When a check fails, inspect the failing step before trusting an older report.
 
 ## Releasing a new version
@@ -199,8 +202,19 @@ When a check fails, inspect the failing step before trusting an older report.
    git push origin vX.Y.Z
    ```
 4. GitHub Actions validates, publishes the GitHub Release, uploads the store ZIP
-   to the Chrome Web Store, and submits it for review. Once Google approves the
-   submission, browsers auto-update.
+   to the Chrome Web Store, and submits with `STAGED_PUBLISH`. The unpacked ZIP
+   is public immediately. Maintain compatibility with the current Aurora deployment.
+5. Wait for `STAGED` and `AWAITING_PUBLICATION` on the exact tag. Deploy any
+   coordinated Aurora update and verify sign-in, pairing and Inbox delivery.
+6. With separate publication approval, run **Publish approved Web Clipper**
+   from `main`. Supply the exact Clipper `tag` and the verified 40-character
+   Aurora web SHA as `aurora_commit`. If the API was deployed separately, pass
+   its verified full SHA as `api_commit`. The workflow checks the mirror,
+   both web deployment records, API readiness and the staged Store version
+   before promoting in place. It never uploads another ZIP.
+7. Confirm `PUBLISHED` and `MATCH` in **Chrome Web Store status** and repeat
+   the compatibility smoke check. A partial rollout or staged build is still
+   pending. If a write times out, check status before attempting another one.
 
 ### Notes on permissions and dry runs
 
@@ -209,8 +223,8 @@ When a check fails, inspect the failing step before trusting an older report.
   not disabled on update.
 - **Upload-only test / staged rollout:** Run the **Release** workflow manually
   (`workflow_dispatch`) with an existing `tag` (e.g. `v0.5.0`), `upload_only: true`
-  to replace the draft upload without submitting for review, or
-  `publish_type: STAGED_PUBLISH` to hold rollout after Google approves review.
+  to replace the draft upload without submitting for review. All review
+  submissions hold for separate publication.
 
 ## Optional future stores
 

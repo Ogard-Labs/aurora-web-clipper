@@ -71,7 +71,10 @@ export async function checkStore({ publisherId, itemId, token, tag, fetchImpl = 
     warning ? 'Check the developer dashboard before announcing this release.' : '',
     '',
   ].join('\n')
-  return { result, summary, level: warning ? 'warning' : 'notice' }
+  const canPromote = !status.takenDown && submitted.state === 'STAGED'
+    && submitted.channels.length === 1 && submitted.channels[0].version === tag.slice(1)
+    && alignment === 'AWAITING_PUBLICATION'
+  return { result, summary, canPromote, level: warning ? 'warning' : 'notice' }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

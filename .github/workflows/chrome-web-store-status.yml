@@ -2,6 +2,9 @@ name: Chrome Web Store status
 
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: [Release, Publish approved Web Clipper]
+    types: [completed]
   # Allow three opportunities per six-hour monitoring window if GitHub delays a run.
   schedule:
     - cron: '23 */2 * * *'
@@ -24,6 +27,7 @@ jobs:
       contents: read
       id-token: write
     outputs:
+      tag: ${{ steps.release.outputs.tag }}
       result: ${{ steps.status.outputs.result }}
       level: ${{ steps.status.outputs.level }}
     steps:
@@ -58,6 +62,41 @@ jobs:
           CWS_EXTENSION_ID: ${{ vars.CWS_EXTENSION_ID }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: node scripts/chrome-web-store-status.mjs
+
+  # A successful job on its own only means the API was reachable. Keep
+  # the report job intact for consumers, and fail a separate actionable check.
+  verify:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Compare the mirrored ZIP with the GitHub asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          for delay in 0 30 60 120; do
+            sleep "$delay"
+            if node scripts/release-health.mjs mirror; then exit 0; fi
+          done
+          exit 1
+      - name: Report failed submissions, rejection or version drift
+        if: always()
+        env:
+          LEVEL: ${{ needs.check.outputs.level }}
+          UPSTREAM: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          if [[ "$LEVEL" == warning || ( -n "$UPSTREAM" && "$UPSTREAM" != success ) ]]; then
+            echo "::error::Check the Store status and the preceding release or publication workflow."
+            exit 1
+          fi
 
   report:
     needs: check
